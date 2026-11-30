@@ -292,6 +292,7 @@ the project does not promise dates for unassigned work.
 - Bugs and feature proposals: [GitHub Issues](https://github.com/builderz-labs/mission-control/issues)
 - Vulnerabilities: [private reporting instructions](SECURITY.md)
 - Builderz Labs: [builderz.dev](https://builderz.dev)
+- Paid integration: Builderz can connect Mission Control to your own ticketing, CRM, or internal tools as a scoped project. See [AI agent development](https://builderz.dev/ai-agent-development).
 - Maintained by [Nyk](https://nyk.dev). Sponsor [Nyk](https://github.com/sponsors/0xNyk) or [Builderz Labs](https://github.com/sponsors/builderz-labs). Follow [@nykdotdev](https://x.com/nykdotdev).
 
 <p align="center">
