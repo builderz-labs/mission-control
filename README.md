@@ -302,6 +302,12 @@ the project does not promise dates for unassigned work.
   </picture>
 </p>
 
+## Built by Builderz
+
+[Builderz](https://builderz.dev) is a Solana and AI engineering studio. This repository is public software from the [Builderz Labs](https://github.com/builderz-labs) organization.
+
+Maintained by [Nyk](https://nyk.dev). [Sponsor ongoing open-source maintenance](https://github.com/sponsors/0xNyk) or follow [@nykdotdev](https://x.com/nykdotdev).
+
 ## License
 
 [MIT](LICENSE) © 2026 [Builderz Labs](https://github.com/builderz-labs)
