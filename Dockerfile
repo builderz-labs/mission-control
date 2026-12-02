@@ -60,6 +60,11 @@ LABEL org.opencontainers.image.version="${MC_VERSION}"
 
 WORKDIR /app
 ENV NODE_ENV=production
+# ws's optional native addons (bufferutil, utf-8-validate) are not reliably traced into the
+# Next standalone output; a half-present addon makes ws crash with "b.mask is not a function"
+# (#1026). Force ws's pure-JS fallbacks; the performance difference is negligible here.
+ENV WS_NO_BUFFER_UTIL=1 \
+    WS_NO_UTF_8_VALIDATE=1
 # curl, CA certs, python3, git needed for agent runtime installers (OpenClaw, Hermes)
 # procps provides `ps` and `uptime` used by system-monitor APIs
 RUN apt-get update && apt-get install -y curl ca-certificates python3 git make g++ procps --no-install-recommends && rm -rf /var/lib/apt/lists/*
