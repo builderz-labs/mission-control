@@ -4,6 +4,7 @@ import { WebSocketServer } from 'ws'
 const mocks = vi.hoisted(() => ({
   port: 19876,
   requestFrames: [] as any[],
+  connectFrames: [] as any[],
 }))
 
 vi.mock('@/lib/config', () => ({
@@ -17,6 +18,7 @@ vi.mock('@/lib/gateway-runtime', () => ({
   getDetectedGatewayToken: () => 'test-token',
 }))
 
+import { SUPPORTED_PROTOCOL } from '@/lib/websocket-utils'
 import { callOpenClawGateway, parseGatewayJsonOutput, isUnknownMethodError } from '@/lib/openclaw-gateway'
 
 let server: WebSocketServer
@@ -33,6 +35,7 @@ beforeAll(async () => {
     ws.on('message', (raw) => {
       const frame = JSON.parse(raw.toString())
       if (frame.method === 'connect') {
+        mocks.connectFrames.push(frame)
         ws.send(JSON.stringify({
           type: 'res',
           id: frame.id,
@@ -56,6 +59,18 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await new Promise<void>((resolve) => server.close(() => resolve()))
+})
+
+describe('connect handshake protocol range (issues #1027, #997, #955)', () => {
+  it('advertises the shared 3..4 negotiation window instead of a single pinned version', async () => {
+    mocks.connectFrames.length = 0
+    await callOpenClawGateway('health', {})
+    expect(mocks.connectFrames.length).toBeGreaterThan(0)
+    const params = mocks.connectFrames[0].params
+    expect(params.minProtocol).toBe(SUPPORTED_PROTOCOL.min)
+    expect(params.maxProtocol).toBe(SUPPORTED_PROTOCOL.max)
+    expect(params.maxProtocol).toBeGreaterThan(params.minProtocol)
+  })
 })
 
 describe('isUnknownMethodError (issue #645)', () => {
