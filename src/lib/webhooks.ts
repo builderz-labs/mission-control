@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from 'crypto'
 import { lookup } from 'node:dns/promises'
-import { isIP } from 'node:net'
+import { BlockList, isIP } from 'node:net'
 import { eventBelongsToWorkspace, eventBus, type ServerEvent } from './event-bus'
 import { logger } from './logger'
 
@@ -33,6 +33,31 @@ interface DeliveryResult {
 // Backoff schedule in seconds: 30s, 5m, 30m, 2h, 8h
 const BACKOFF_SECONDS = [30, 300, 1800, 7200, 28800]
 
+const RESPONSE_BODY_READ_LIMIT = 4096
+
+/**
+ * Read up to `limit` bytes of a response body as text, then cancel the stream.
+ * Exported for tests.
+ */
+export async function readCappedText(res: Response, limit: number): Promise<string> {
+  if (!res.body) return ''
+  const reader = res.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    while (total < limit) {
+      const { done, value } = await reader.read()
+      if (done || !value) break
+      chunks.push(value)
+      total += value.byteLength
+    }
+  } finally {
+    await reader.cancel().catch(() => {})
+  }
+  const buf = Buffer.concat(chunks.map((c) => Buffer.from(c)))
+  return buf.subarray(0, limit).toString('utf8')
+}
+
 const MAX_RETRIES = parseInt(process.env.MC_WEBHOOK_MAX_RETRIES || '5', 10) || 5
 
 const WEBHOOK_BLOCKED_HOSTNAMES = new Set([
@@ -55,13 +80,53 @@ function isPrivateAddress(address: string): boolean {
     || (a === 198 && (b === 18 || b === 19))
 }
 
+/**
+ * Operator opt-in for private webhook destinations (issue #919):
+ * MC_WEBHOOK_ALLOW_PRIVATE_CIDRS="10.8.0.0/16,172.18.0.0/16,fd00:1234::/32".
+ * Unset means no private destination is allowed. Link-local ranges
+ * (169.254.0.0/16, fe80::/10 — cloud metadata) and /0 entries are never
+ * honoured.
+ */
+let allowCache: { raw: string; list: BlockList | null } | null = null
+
+function allowedPrivateCidrs(): BlockList | null {
+  const raw = (process.env.MC_WEBHOOK_ALLOW_PRIVATE_CIDRS || '').trim()
+  if (allowCache && allowCache.raw === raw) return allowCache.list
+  let list: BlockList | null = null
+  for (const entry of raw.split(',').map(e => e.trim()).filter(Boolean)) {
+    const [net, prefixStr] = entry.split('/')
+    const family = isIP(net)
+    const prefix = Number(prefixStr ?? (family === 6 ? 128 : 32))
+    if (!family || !Number.isInteger(prefix) || prefix < 1 || prefix > (family === 6 ? 128 : 32)) {
+      logger.warn({ entry }, 'Ignoring invalid MC_WEBHOOK_ALLOW_PRIVATE_CIDRS entry')
+      continue
+    }
+    list ??= new BlockList()
+    list.addSubnet(net, prefix, family === 6 ? 'ipv6' : 'ipv4')
+  }
+  allowCache = { raw, list }
+  return list
+}
+
+export function isAllowedPrivateDestination(address: string): boolean {
+  const list = allowedPrivateCidrs()
+  if (!list) return false
+  const normalized = address.toLowerCase().split('%')[0]
+  const ip = normalized.startsWith('::ffff:') ? normalized.slice(7) : normalized
+  const family = isIP(ip)
+  if (!family) return false
+  if (family === 4 && ip.startsWith('169.254.')) return false
+  if (family === 6 && /^fe[89ab]/.test(ip)) return false
+  return list.check(ip, family === 6 ? 'ipv6' : 'ipv4')
+}
+
 export function isBlockedWebhookUrl(urlStr: string): boolean {
   try {
     const url = new URL(urlStr)
     if (url.protocol !== 'https:' && url.protocol !== 'http:') return true
     const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
     if (!hostname || WEBHOOK_BLOCKED_HOSTNAMES.has(hostname) || hostname.endsWith('.local')) return true
-    return isIP(hostname) !== 0 && isPrivateAddress(hostname)
+    return isIP(hostname) !== 0 && isPrivateAddress(hostname) && !isAllowedPrivateDestination(hostname)
   } catch {
     return true
   }
@@ -71,7 +136,7 @@ async function assertSafeWebhookDestination(urlStr: string): Promise<void> {
   if (isBlockedWebhookUrl(urlStr)) throw new Error('Webhook URL resolves to a blocked destination')
   const hostname = new URL(urlStr).hostname.replace(/^\[|\]$/g, '')
   const addresses = await lookup(hostname, { all: true, verbatim: true })
-  if (addresses.length === 0 || addresses.some(({ address }) => isPrivateAddress(address))) {
+  if (addresses.length === 0 || addresses.some(({ address }) => isPrivateAddress(address) && !isAllowedPrivateDestination(address))) {
     throw new Error('Webhook URL resolves to a private or internal address')
   }
 }
@@ -254,19 +319,24 @@ async function deliverWebhook(
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), 10000)
 
-    const res = await fetch(webhook.url, {
-      method: 'POST',
-      headers,
-      body,
-      signal: controller.signal,
-      redirect: 'error',
-    })
+    try {
+      const res = await fetch(webhook.url, {
+        method: 'POST',
+        headers,
+        body,
+        signal: controller.signal,
+        redirect: 'error',
+      })
 
-    clearTimeout(timeout)
-    statusCode = res.status
-    responseBody = await res.text().catch(() => null)
-    if (responseBody && responseBody.length > 1000) {
-      responseBody = responseBody.slice(0, 1000) + '...'
+      statusCode = res.status
+      // Read at most a few KB, still under the 10s timeout: the receiver is
+      // untrusted and could otherwise drip or stream an unbounded body.
+      responseBody = await readCappedText(res, RESPONSE_BODY_READ_LIMIT).catch(() => null)
+      if (responseBody && responseBody.length > 1000) {
+        responseBody = responseBody.slice(0, 1000) + '...'
+      }
+    } finally {
+      clearTimeout(timeout)
     }
   } catch (err: any) {
     error = err.name === 'AbortError' ? 'Timeout (10s)' : err.message

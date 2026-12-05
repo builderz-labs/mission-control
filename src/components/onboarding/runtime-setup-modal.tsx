@@ -79,13 +79,17 @@ function OpenClawSetup({ onClose, onComplete }: { onClose: () => void; onComplet
       }
       // Use the doctor endpoint to check health.
       try {
-        const data = await apiFetch<{ healthy?: boolean; issues?: string[] }>('/api/openclaw/doctor')
+        const data = await apiFetch<{ healthy?: boolean; installed?: boolean; issues?: string[]; summary?: string }>('/api/openclaw/doctor')
         setHealthStatus(data)
         if (data.healthy) {
           setStep('done')
         } else {
           setStep('verify')
-          setOutput(data.issues?.join('\n') || 'Some issues detected')
+          setOutput(
+            data.installed === false
+              ? data.summary || 'OpenClaw is not installed or not reachable'
+              : data.issues?.join('\n') || 'Some issues detected',
+          )
         }
       } catch (doctorErr) {
         // Preserve graceful degradation: a non-ok doctor response previously

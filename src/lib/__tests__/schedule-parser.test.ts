@@ -220,3 +220,21 @@ describe('isCronDue', () => {
     expect(isCronDue('0 9-17 * * *', t18, 0)).toBe(false)
   })
 })
+
+describe('weekday / weekend schedules', () => {
+  it('parses weekday and weekend groups', async () => {
+    const { parseNaturalSchedule } = await import('@/lib/schedule-parser')
+    expect(parseNaturalSchedule('every weekday at 9am')).toEqual({ cronExpr: '0 9 * * 1-5', humanReadable: 'Weekdays at 9 AM' })
+    expect(parseNaturalSchedule('weekdays at 5:30pm')?.cronExpr).toBe('30 17 * * 1-5')
+    expect(parseNaturalSchedule('every weekend')?.cronExpr).toBe('0 9 * * 0,6')
+    expect(parseNaturalSchedule('weekends at 10am')?.cronExpr).toBe('0 10 * * 0,6')
+  })
+
+  it('fires weekday schedules Mon-Fri only', () => {
+    const friday9 = new Date(2026, 11, 4, 9, 0).getTime() // Fri Dec 4 2026
+    const saturday9 = new Date(2026, 11, 5, 9, 0).getTime()
+    expect(isCronDue('0 9 * * 1-5', friday9, 0)).toBe(true)
+    expect(isCronDue('0 9 * * 1-5', saturday9, 0)).toBe(false)
+    expect(isCronDue('0 9 * * 0,6', saturday9, 0)).toBe(true)
+  })
+})

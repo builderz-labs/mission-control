@@ -1,3 +1,6 @@
+packages:
+  - '.'
+
 onlyBuiltDependencies:
   - '@parcel/watcher'
   - '@swc/core'
@@ -13,6 +16,7 @@ minimumReleaseAgeExclude:
   - next@16.2.11 # 9 advisories incl. SSRF + middleware bypass (published 2026-07-21)
   - '@next/*' # env/swc/eslint siblings; versions are exact-pinned by next itself
   - brace-expansion@5.0.8 # GHSA-mh99-v99m-4gvg DoS (published 2026-07-23)
+  - cross-spawn@7.1.2 # GHSA-ghv9-86vm-4v8m (critical), GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f (published 2026-11-29; ages out 2026-12-06)
 
 overrides:
   postcss@8: '>=8.5.18 <9'
@@ -23,4 +27,7 @@ overrides:
   brace-expansion@2: '>=2.1.2 <3'
   brace-expansion@5: '>=5.0.8 <6'
   ts-deepmerge: '>=8.0.0'
+  minimatch@10: '>=11.0.9 <12'
   eslint-plugin-react-hooks: ~7.0.1
+  cross-spawn@7: '>=7.1.2 <8'
+  fflate@0.6: '>=0.6.11 <0.7'

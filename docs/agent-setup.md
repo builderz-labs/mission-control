@@ -240,7 +240,7 @@ Each agent has a JSON `config` object stored in the database. Key fields:
 | Field | Type | Description |
 |-------|------|-------------|
 | `openclawId` | string | Gateway agent identifier (falls back to agent name) |
-| `dispatchModel` | string | Model override for auto-dispatch (e.g., `9router/cc/claude-opus-4-6`) |
+| `dispatchModel` | string | Model override for auto-dispatch (e.g., `9router/cc/claude-opus-4-6`, `local/<model>`). Set to `manual`, `external` or `none` for agents that pick up their own work (direct CLI integration, adapters): the scheduler then never claims their tasks. |
 | `capabilities` | string[] | List of agent capabilities |
 | `framework` | string | Framework that created the agent (e.g., `claude-sdk`, `crewai`) |
 

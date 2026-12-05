@@ -11,6 +11,7 @@
  *   "every evening at Xpm"     -> 0 (X+12) * * *
  *   "weekly on DAYNAME"        -> 0 9 * * DAY_NUM
  *   "every DAYNAME at TIME"    -> 0 H * * DAY_NUM
+ *   "every weekday at TIME"    -> M H * * 1-5 (also "weekdays", "weekends")
  *   "hourly"                   -> 0 * * * *
  *   fallback: treat as raw cron expression
  */
@@ -152,6 +153,22 @@ export function parseNaturalSchedule(input: string): ParsedSchedule | null {
           cronExpr: `${time.minute} ${time.hour} * * ${dayNum}`,
           humanReadable: `Every ${dayName} at ${displayHour}${displayMin} ${label}`,
         }
+      }
+    }
+  }
+
+  // "every weekday [at TIME]" / "weekdays [at TIME]" / "every weekend [at TIME]" / "weekends [at TIME]"
+  const dayGroup = lower.match(/^(?:every )?(weekday|weekend)s?(?: at (.+))?$/)
+  if (dayGroup) {
+    const time = dayGroup[2] ? parseTimeExpr(dayGroup[2]) : { hour: 9, minute: 0 }
+    if (time) {
+      const days = dayGroup[1] === 'weekday' ? '1-5' : '0,6'
+      const label = time.hour < 12 ? 'AM' : 'PM'
+      const displayHour = time.hour % 12 || 12
+      const displayMin = time.minute > 0 ? `:${String(time.minute).padStart(2, '0')}` : ''
+      return {
+        cronExpr: `${time.minute} ${time.hour} * * ${days}`,
+        humanReadable: `${dayGroup[1] === 'weekday' ? 'Weekdays' : 'Weekends'} at ${displayHour}${displayMin} ${label}`,
       }
     }
   }

@@ -106,11 +106,13 @@ describe('GET /api/openclaw/doctor — single-flight + TTL cache (issue #613)', 
     const { GET } = await import('@/app/api/openclaw/doctor/route')
 
     const first = await GET(fakeRequest())
-    expect(first.status).toBe(400)
+    // Not installed is an expected state, not a client error (no console spam).
+    expect(first.status).toBe(200)
+    await expect(first.json()).resolves.toMatchObject({ installed: false, healthy: false, canFix: false })
     expect(runOpenClaw).toHaveBeenCalledTimes(1)
 
     const second = await GET(fakeRequest())
-    expect(second.status).toBe(400)
+    expect(second.status).toBe(200)
     // Both calls invoked the subprocess — operator may install OpenClaw mid-session.
     expect(runOpenClaw).toHaveBeenCalledTimes(2)
   })

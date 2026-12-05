@@ -1,4 +1,4 @@
-FROM node:24.22.3-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS base
+FROM node:24.23.0-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS base
 # Pin pnpm to v10 to match CI and package.json#packageManager. pnpm 11 turns
 # ERR_PNPM_IGNORED_BUILDS into a hard error, breaking fresh Docker builds.
 RUN corepack enable && corepack prepare pnpm@10.29.3 --activate
@@ -17,6 +17,19 @@ RUN if [ -f pnpm-lock.yaml ]; then \
       echo "WARN: pnpm-lock.yaml not found in build context; running non-frozen install" && \
       pnpm install --no-frozen-lockfile; \
     fi
+# node-pty ships Windows/macOS prebuilds plus winpty/conpty sources (~60 MB) that are
+# never loaded on Linux; the addon is compiled into build/Release above. Drop them so the
+# runtime COPY of node-pty below stays small.
+# Stage the pruned package under a version-independent path so the runtime COPY
+# below does not hard-code the node-pty version resolved by the lockfile.
+RUN set -e; \
+    for d in node_modules/.pnpm/node-pty@*; do \
+      pkg="$d/node_modules/node-pty"; \
+      rm -rf "$pkg"/prebuilds/win32-* "$pkg"/prebuilds/darwin-* "$pkg"/third_party "$pkg"/deps; \
+      mkdir -p "/node-pty-dist/$d/node_modules"; \
+      cp -a "$pkg" "/node-pty-dist/$d/node_modules/"; \
+    done; \
+    test -n "$(ls -d /node-pty-dist/node_modules/.pnpm/node-pty@* 2>/dev/null)"
 
 FROM base AS build
 COPY --from=deps /app/node_modules ./node_modules
@@ -50,7 +63,7 @@ ENV NEXT_PUBLIC_GOOGLE_CLIENT_ID=${NEXT_PUBLIC_GOOGLE_CLIENT_ID}
 
 RUN pnpm build
 
-FROM node:24.22.3-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS runtime
+FROM node:24.23.0-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS runtime
 
 ARG MC_VERSION=dev
 LABEL org.opencontainers.image.source="https://github.com/builderz-labs/mission-control"
@@ -68,16 +81,22 @@ ENV WS_NO_BUFFER_UTIL=1 \
 # curl, CA certs, python3, git needed for agent runtime installers (OpenClaw, Hermes)
 # procps provides `ps` and `uptime` used by system-monitor APIs
 RUN apt-get update && apt-get install -y curl ca-certificates python3 git make g++ procps --no-install-recommends && rm -rf /var/lib/apt/lists/*
-RUN addgroup --system --gid 1001 nodejs && adduser --system --uid 1001 nextjs
+# Give nextjs a real home and nodejs as its primary group: without --home, adduser
+# sets HOME=/nonexistent, so os.homedir()-derived paths (~/.openclaw, ~/.claude,
+# ~/.local/bin) point nowhere and git has no place for config.
+RUN addgroup --system --gid 1001 nodejs && \
+    adduser --system --uid 1001 --ingroup nodejs --home /home/nextjs --shell /bin/sh nextjs
 COPY --from=build /app/.next/standalone ./
 COPY --from=build /app/.next/static ./.next/static
 COPY --from=build /app/public ./public
 COPY --from=build /app/src/lib/schema.sql ./src/lib/schema.sql
 # node-pty is a native addon; Next standalone tracing can omit built artifacts.
 # Copy the fully installed package (including native binary artifacts) from deps stage.
-COPY --from=deps /app/node_modules/.pnpm/node-pty@1.1.0/node_modules/node-pty ./node_modules/.pnpm/node-pty@1.1.0/node_modules/node-pty
-# Create data directory with correct ownership for SQLite
-RUN mkdir -p .data && chown nextjs:nodejs .data
+COPY --from=deps /node-pty-dist/node_modules/.pnpm/ ./node_modules/.pnpm/
+# Create data and Next.js cache directories owned by nextjs. /app/.next is root-owned
+# after COPY, so Next cannot create .next/cache (image optimizer + fetch cache fail with
+# EACCES). (The read-only compose setup mounts its own tmpfs here with uid/gid 1001.)
+RUN mkdir -p .data .next/cache && chown nextjs:nodejs .data .next/cache
 RUN echo 'const http=require("http");const r=http.get("http://localhost:"+(process.env.PORT||3000)+"/api/status?action=health",s=>{process.exit(s.statusCode===200?0:1)});r.on("error",()=>process.exit(1));r.setTimeout(4000,()=>{r.destroy();process.exit(1)})' > /app/healthcheck.js
 COPY docker-entrypoint.sh /app/docker-entrypoint.sh
 COPY scripts/load-env.sh /app/scripts/load-env.sh
