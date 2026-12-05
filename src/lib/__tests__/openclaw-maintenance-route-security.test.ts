@@ -16,6 +16,7 @@ const {
 }))
 
 vi.mock('@/lib/auth', () => ({ requireRole: requireRoleMock }))
+vi.mock('@/lib/workspace-isolation', () => ({ denyUnscopedResourceForStrictWorkspace: () => null }))
 vi.mock('@/lib/command', () => ({ runOpenClaw: runOpenClawMock }))
 vi.mock('@/lib/db', () => ({ logAuditEvent: logAuditEventMock }))
 vi.mock('@/lib/rate-limit', () => ({ openClawMaintenanceLimiter: openClawMaintenanceLimiterMock }))

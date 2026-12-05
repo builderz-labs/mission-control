@@ -42,6 +42,12 @@ function loadConfig() {
 // HTTP client (same pattern as mc-cli.cjs)
 // ---------------------------------------------------------------------------
 
+// Percent-encode a caller-supplied path segment so ids like "../admin" cannot
+// escape the intended /api/<resource>/<id> route.
+function seg(value) {
+  return encodeURIComponent(String(value));
+}
+
 async function api(method, route, body) {
   const config = loadConfig();
   const headers = { 'Accept': 'application/json' };
@@ -93,7 +99,7 @@ const TOOLS = [
       properties: { id: { type: ['string', 'number'], description: 'Agent ID' } },
       required: ['id'],
     },
-    handler: async ({ id }) => api('GET', `/api/agents/${id}`),
+    handler: async ({ id }) => api('GET', `/api/agents/${seg(id)}`),
   },
   {
     name: 'mc_heartbeat',
@@ -103,7 +109,7 @@ const TOOLS = [
       properties: { id: { type: ['string', 'number'], description: 'Agent ID' } },
       required: ['id'],
     },
-    handler: async ({ id }) => api('POST', `/api/agents/${id}/heartbeat`),
+    handler: async ({ id }) => api('POST', `/api/agents/${seg(id)}/heartbeat`),
   },
   {
     name: 'mc_wake_agent',
@@ -113,7 +119,7 @@ const TOOLS = [
       properties: { id: { type: ['string', 'number'], description: 'Agent ID' } },
       required: ['id'],
     },
-    handler: async ({ id }) => api('POST', `/api/agents/${id}/wake`),
+    handler: async ({ id }) => api('POST', `/api/agents/${seg(id)}/wake`),
   },
   {
     name: 'mc_agent_diagnostics',
@@ -123,7 +129,7 @@ const TOOLS = [
       properties: { id: { type: ['string', 'number'], description: 'Agent ID' } },
       required: ['id'],
     },
-    handler: async ({ id }) => api('GET', `/api/agents/${id}/diagnostics`),
+    handler: async ({ id }) => api('GET', `/api/agents/${seg(id)}/diagnostics`),
   },
   {
     name: 'mc_agent_attribution',
@@ -140,7 +146,7 @@ const TOOLS = [
     handler: async ({ id, hours, section }) => {
       let qs = `?hours=${hours || 24}`;
       if (section) qs += `&section=${encodeURIComponent(section)}`;
-      return api('GET', `/api/agents/${id}/attribution${qs}`);
+      return api('GET', `/api/agents/${seg(id)}/attribution${qs}`);
     },
   },
 
@@ -153,7 +159,7 @@ const TOOLS = [
       properties: { id: { type: ['string', 'number'], description: 'Agent ID' } },
       required: ['id'],
     },
-    handler: async ({ id }) => api('GET', `/api/agents/${id}/memory`),
+    handler: async ({ id }) => api('GET', `/api/agents/${seg(id)}/memory`),
   },
   {
     name: 'mc_write_memory',
@@ -168,7 +174,7 @@ const TOOLS = [
       required: ['id', 'working_memory'],
     },
     handler: async ({ id, working_memory, append }) =>
-      api('PUT', `/api/agents/${id}/memory`, { working_memory, append: append || false }),
+      api('PUT', `/api/agents/${seg(id)}/memory`, { working_memory, append: append || false }),
   },
   {
     name: 'mc_clear_memory',
@@ -178,7 +184,7 @@ const TOOLS = [
       properties: { id: { type: ['string', 'number'], description: 'Agent ID' } },
       required: ['id'],
     },
-    handler: async ({ id }) => api('DELETE', `/api/agents/${id}/memory`),
+    handler: async ({ id }) => api('DELETE', `/api/agents/${seg(id)}/memory`),
   },
 
   // --- Knowledge Base (filesystem memory) ---
@@ -260,7 +266,7 @@ const TOOLS = [
       properties: { id: { type: ['string', 'number'], description: 'Agent ID' } },
       required: ['id'],
     },
-    handler: async ({ id }) => api('GET', `/api/agents/${id}/soul`),
+    handler: async ({ id }) => api('GET', `/api/agents/${seg(id)}/soul`),
   },
   {
     name: 'mc_write_soul',
@@ -278,7 +284,7 @@ const TOOLS = [
       const body = {};
       if (template_name) body.template_name = template_name;
       else if (soul_content) body.soul_content = soul_content;
-      return api('PUT', `/api/agents/${id}/soul`, body);
+      return api('PUT', `/api/agents/${seg(id)}/soul`, body);
     },
   },
   {
@@ -294,7 +300,7 @@ const TOOLS = [
     },
     handler: async ({ id, template }) => {
       const qs = template ? `?template=${encodeURIComponent(template)}` : '';
-      return api('PATCH', `/api/agents/${id}/soul${qs}`);
+      return api('PATCH', `/api/agents/${seg(id)}/soul${qs}`);
     },
   },
 
@@ -336,7 +342,7 @@ const TOOLS = [
       properties: { id: { type: ['string', 'number'], description: 'Task ID' } },
       required: ['id'],
     },
-    handler: async ({ id }) => api('GET', `/api/tasks/${id}`),
+    handler: async ({ id }) => api('GET', `/api/tasks/${seg(id)}`),
   },
   {
     name: 'mc_create_task',
@@ -368,7 +374,7 @@ const TOOLS = [
       },
       required: ['id'],
     },
-    handler: async ({ id, ...fields }) => api('PUT', `/api/tasks/${id}`, fields),
+    handler: async ({ id, ...fields }) => api('PUT', `/api/tasks/${seg(id)}`, fields),
   },
   {
     name: 'mc_poll_task_queue',
@@ -398,7 +404,7 @@ const TOOLS = [
       },
       required: ['id', 'message'],
     },
-    handler: async ({ id, message }) => api('POST', `/api/tasks/${id}/broadcast`, { message }),
+    handler: async ({ id, message }) => api('POST', `/api/tasks/${seg(id)}/broadcast`, { message }),
   },
 
   // --- Task Comments ---
@@ -410,7 +416,7 @@ const TOOLS = [
       properties: { id: { type: ['string', 'number'], description: 'Task ID' } },
       required: ['id'],
     },
-    handler: async ({ id }) => api('GET', `/api/tasks/${id}/comments`),
+    handler: async ({ id }) => api('GET', `/api/tasks/${seg(id)}/comments`),
   },
   {
     name: 'mc_add_comment',
@@ -427,7 +433,7 @@ const TOOLS = [
     handler: async ({ id, content, parent_id }) => {
       const body = { content };
       if (parent_id) body.parent_id = parent_id;
-      return api('POST', `/api/tasks/${id}/comments`, body);
+      return api('POST', `/api/tasks/${seg(id)}/comments`, body);
     },
   },
 
@@ -449,7 +455,7 @@ const TOOLS = [
       },
       required: ['id', 'action'],
     },
-    handler: async ({ id, action }) => api('POST', `/api/sessions/${id}/control`, { action }),
+    handler: async ({ id, action }) => api('POST', `/api/sessions/${seg(id)}/control`, { action }),
   },
   {
     name: 'mc_continue_session',

@@ -64,11 +64,56 @@ const WEBHOOK_BLOCKED_HOSTNAMES = new Set([
   'localhost', '0.0.0.0', 'metadata.google.internal', 'metadata.internal', 'instance-data',
 ])
 
-function isPrivateAddress(address: string): boolean {
+/**
+ * IPv4 address embedded in an IPv6 literal: IPv4-mapped (::ffff:a.b.c.d),
+ * IPv4-compatible (::a.b.c.d) and NAT64 (64:ff9b::a.b.c.d), in dotted or hex
+ * form. WHATWG URL parsing normalizes `[::ffff:127.0.0.1]` to
+ * `[::ffff:7f00:1]`, so the hex form must be handled too.
+ */
+function embeddedIPv4(address: string): string | null {
+  const m = address.match(/^(?:::ffff:|::|64:ff9b::)(?:(\d{1,3}(?:\.\d{1,3}){3})|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/)
+  if (!m) return null
+  if (m[1]) return m[1]
+  const hi = parseInt(m[2], 16)
+  const lo = parseInt(m[3], 16)
+  return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`
+}
+
+/** Expand an IPv6 literal to eight 16-bit groups, or null if it is not valid IPv6. */
+function ipv6Groups(address: string): number[] | null {
+  if (isIP(address) !== 6) return null
+  let text = address
+  const tail = text.match(/(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
+  if (tail) {
+    const [a, b, c, d] = tail.slice(1).map(Number)
+    text = text.slice(0, text.length - tail[0].length) + `${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`
+  }
+  const [head, rest] = text.split('::')
+  const h = head ? head.split(':') : []
+  const r = rest === undefined ? [] : rest ? rest.split(':') : []
+  const fill = rest === undefined ? 0 : 8 - h.length - r.length
+  const groups = [...h, ...Array(Math.max(fill, 0)).fill('0'), ...r].map((g) => parseInt(g, 16))
+  return groups.length === 8 && groups.every((g) => Number.isInteger(g)) ? groups : null
+}
+
+/**
+ * IPv6 transition ranges that tunnel to IPv4 hosts and have no legitimate use
+ * as webhook targets: 6to4 (2002::/16), Teredo (2001::/32) and the local-use
+ * NAT64 prefix (64:ff9b:1::/48).
+ */
+function isTransitionRange(address: string): boolean {
+  const g = ipv6Groups(address)
+  if (!g) return false
+  return g[0] === 0x2002 || (g[0] === 0x2001 && g[1] === 0) || (g[0] === 0x64 && g[1] === 0xff9b && g[2] === 1)
+}
+
+export function isPrivateAddress(address: string): boolean {
   const normalized = address.toLowerCase().split('%')[0]
   if (normalized === '::1' || normalized === '::') return true
-  if (normalized.startsWith('fc') || normalized.startsWith('fd') || normalized.startsWith('fe8') || normalized.startsWith('fe9') || normalized.startsWith('fea') || normalized.startsWith('feb')) return true
-  if (normalized.startsWith('::ffff:')) return isPrivateAddress(normalized.slice(7))
+  if (normalized.startsWith('fc') || normalized.startsWith('fd') || /^fe[89a-f]/.test(normalized)) return true
+  if (isTransitionRange(normalized)) return true
+  const mapped = embeddedIPv4(normalized)
+  if (mapped) return isPrivateAddress(mapped)
   if (isIP(normalized) !== 4) return false
 
   const [a, b] = normalized.split('.').map(Number)

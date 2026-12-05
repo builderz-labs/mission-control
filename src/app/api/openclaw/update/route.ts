@@ -5,12 +5,15 @@ import { logAuditEvent } from '@/lib/db'
 import { logger } from '@/lib/logger'
 import { openClawMaintenanceLimiter } from '@/lib/rate-limit'
 import { openClawUpdateSchema, validateBody } from '@/lib/validation'
+import { denyUnscopedResourceForStrictWorkspace } from '@/lib/workspace-isolation'
 
 export async function POST(request: Request) {
   const auth = requireRole(request, 'admin')
   if ('error' in auth) {
     return NextResponse.json({ error: auth.error }, { status: auth.status })
   }
+  const isolationDeny = denyUnscopedResourceForStrictWorkspace(auth.user, 'host_administration', new URL(request.url).pathname)
+  if (isolationDeny) return isolationDeny
 
   const limitKey = `${auth.user.tenant_id ?? 1}:${auth.user.workspace_id ?? 1}:${auth.user.id}`
   const limited = openClawMaintenanceLimiter(limitKey)

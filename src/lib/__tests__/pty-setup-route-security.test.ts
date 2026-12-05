@@ -20,6 +20,7 @@ vi.mock('child_process', () => ({
   execFileSync: execFileSyncMock,
 }))
 vi.mock('@/lib/auth', () => ({ requireRole: requireRoleMock }))
+vi.mock('@/lib/workspace-isolation', () => ({ denyUnscopedResourceForStrictWorkspace: () => null }))
 vi.mock('@/lib/db', () => ({ logAuditEvent: logAuditEventMock }))
 vi.mock('@/lib/rate-limit', () => ({ hostPackageInstallLimiter: hostPackageInstallLimiterMock }))
 vi.mock('@/lib/pty-manager', () => ({ isTmuxAvailable: isTmuxAvailableMock }))
