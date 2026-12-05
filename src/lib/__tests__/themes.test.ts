@@ -58,10 +58,15 @@ describe('isThemeDark', () => {
 })
 
 describe('default theme', () => {
-  it('is the Swiss light theme', () => {
-    expect(DEFAULT_THEME).toBe('swiss')
+  it('is the Void dark theme', () => {
+    expect(DEFAULT_THEME).toBe('void')
     expect(THEME_IDS).toContain(DEFAULT_THEME)
-    expect(isThemeDark(DEFAULT_THEME)).toBe(false)
+    expect(isThemeDark(DEFAULT_THEME)).toBe(true)
+  })
+
+  it('offers Swiss as a selectable light theme', () => {
+    expect(THEME_IDS).toContain('swiss')
+    expect(isThemeDark('swiss')).toBe(false)
   })
 
   it('lists exactly the light themes for the pre-paint script', () => {

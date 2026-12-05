@@ -22,7 +22,7 @@ export const THEMES: ThemeMeta[] = [
 ]
 
 /** Theme used when the user has not picked one. */
-export const DEFAULT_THEME = 'swiss'
+export const DEFAULT_THEME = 'void'
 
 /** Light theme IDs; every other theme gets the `dark` class on <html>. */
 export const LIGHT_THEME_IDS = THEMES.filter(t => t.group === 'light').map(t => t.id)
