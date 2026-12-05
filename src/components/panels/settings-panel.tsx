@@ -14,6 +14,7 @@ import { resolveCoordinatorDeliveryTarget, type CoordinatorAgentRecord } from '@
 import type { GatewaySession } from '@/lib/sessions'
 import { apiFetch, ApiError } from '@/lib/api-client'
 import { navigateWithFullReload } from '@/lib/full-page-navigation'
+import { SETTINGS_CHANGED_EVENT } from '@/lib/general-settings'
 
 interface Setting {
   key: string
@@ -351,6 +352,7 @@ export function SettingsPanel() {
         showFeedback(true, `Saved ${data.count} setting${data.count === 1 ? '' : 's'}`)
         setEdits({})
         fetchSettings()
+        window.dispatchEvent(new Event(SETTINGS_CHANGED_EVENT))
       } else {
         showFeedback(false, data.error || 'Failed to save')
       }
@@ -373,6 +375,7 @@ export function SettingsPanel() {
           return next
         })
         fetchSettings()
+        window.dispatchEvent(new Event(SETTINGS_CHANGED_EVENT))
       } else {
         showFeedback(false, data.error || 'Failed to reset')
       }
