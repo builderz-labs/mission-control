@@ -89,22 +89,27 @@ export async function GET(request: NextRequest) {
       LIMIT 1
     `).get(workspaceId, agent) as any | undefined
 
-    if (currentTask) {
-      return NextResponse.json({
-        task: mapTaskRow(currentTask),
-        reason: 'continue_current' as QueueReason,
-        agent,
-        timestamp: now,
-      })
-    }
+    const inProgressCount = currentTask
+      ? (db.prepare(`
+          SELECT COUNT(*) as c
+          FROM tasks
+          WHERE workspace_id = ? AND assigned_to = ? AND status = 'in_progress'
+        `).get(workspaceId, agent) as { c: number }).c
+      : 0
 
-    const inProgressCount = (db.prepare(`
-      SELECT COUNT(*) as c
-      FROM tasks
-      WHERE workspace_id = ? AND assigned_to = ? AND status = 'in_progress'
-    `).get(workspaceId, agent) as { c: number }).c
-
-    if (inProgressCount >= maxCapacity) {
+    // At capacity. With the default max_capacity=1 keep handing back the task
+    // the agent is already working on; with a larger capacity report
+    // at_capacity as documented. (Previously any in-progress task returned
+    // continue_current, so max_capacity > 1 could never claim a second task.)
+    if (currentTask && inProgressCount >= maxCapacity) {
+      if (maxCapacity === 1) {
+        return NextResponse.json({
+          task: mapTaskRow(currentTask),
+          reason: 'continue_current' as QueueReason,
+          agent,
+          timestamp: now,
+        })
+      }
       return NextResponse.json({
         task: null,
         reason: 'at_capacity' as QueueReason,
@@ -132,6 +137,16 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({
         task: mapTaskRow(claimed),
         reason: 'assigned' as QueueReason,
+        agent,
+        timestamp: now,
+      })
+    }
+
+    // Below capacity but nothing new to claim: keep the agent on its current task.
+    if (currentTask) {
+      return NextResponse.json({
+        task: mapTaskRow(currentTask),
+        reason: 'continue_current' as QueueReason,
         agent,
         timestamp: now,
       })

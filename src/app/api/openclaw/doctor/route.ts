@@ -23,6 +23,8 @@ function getCommandDetail(error: unknown): { detail: string; code: number | null
   }
 }
 
+const NOT_INSTALLED_MESSAGE = 'OpenClaw is not installed or not reachable'
+
 function isMissingOpenClaw(detail: string): boolean {
   return /enoent|not installed|not reachable|command not found/i.test(detail)
 }
@@ -89,9 +91,23 @@ async function runAndCacheDoctor(): Promise<CachedDoctor> {
       // Don't cache "not installed" — the operator may install OpenClaw and
       // we want the next poll to pick that up immediately rather than waiting
       // out the TTL.
+      //
+      // "Not installed" is a normal state (standalone / local mode), not a bad
+      // request: answer 200 with installed:false so the banner and onboarding
+      // poll don't log a browser console error on every page load.
       const entry: CachedDoctor = {
-        payload: { error: 'OpenClaw is not installed or not reachable' },
-        status: 400,
+        payload: {
+          installed: false,
+          healthy: false,
+          level: 'warning',
+          category: 'general',
+          summary: NOT_INSTALLED_MESSAGE,
+          issues: [],
+          canFix: false,
+          raw: '',
+          error: NOT_INSTALLED_MESSAGE,
+        },
+        status: 200,
         fetchedAt: Date.now(),
       }
       return entry

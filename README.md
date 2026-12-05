@@ -25,7 +25,7 @@ It works with OpenClaw, Claude Code, Codex, and other runtimes - it is not part 
 
 ## Start locally
 
-Node.js 22 or newer and pnpm are required for a source install.
+Node.js 22 or newer (24 LTS recommended; `.nvmrc` pins 24, matching the Docker image) and pnpm are required for a source install.
 
 ```bash
 git clone https://github.com/builderz-labs/mission-control.git
@@ -52,11 +52,14 @@ Windows users can run `./install.ps1 -Mode local` in PowerShell.
 docker compose up
 ```
 
+Compose publishes the dashboard on `127.0.0.1:3000` only. Set `MC_BIND=0.0.0.0`
+(and `MC_PORT`) in `.env` to listen on other interfaces.
+
 Or run the published multi-architecture image:
 
 ```bash
 docker pull ghcr.io/builderz-labs/mission-control:latest
-docker run --rm -p 3000:3000 ghcr.io/builderz-labs/mission-control:latest
+docker run --rm -p 127.0.0.1:3000:3000 ghcr.io/builderz-labs/mission-control:latest
 ```
 
 Use the hardened Compose overlay for a network-accessible deployment:

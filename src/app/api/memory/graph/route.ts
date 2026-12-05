@@ -85,11 +85,11 @@ export async function GET(request: NextRequest) {
   const isolationDenied = denyUnscopedResourceForStrictWorkspace(auth.user, 'runtime_memory', new URL(request.url).pathname)
   if (isolationDenied) return isolationDenied
 
+  // No OpenClaw memory directory is a normal state (standalone mode, fresh
+  // install), not a missing resource. The dashboard requests this on every
+  // boot, so answer with an empty graph instead of a 404 console error.
   if (!memoryDbDir || !existsSync(memoryDbDir)) {
-    return NextResponse.json(
-      { error: 'Memory directory not available', agents: [] },
-      { status: 404 }
-    )
+    return NextResponse.json({ agents: [], available: false })
   }
 
   const agentFilter = request.nextUrl.searchParams.get('agent') || 'all'

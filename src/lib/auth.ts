@@ -10,6 +10,23 @@ const PROXY_AUTH_TRUSTED_IPS = new Set(
   (process.env.MC_PROXY_AUTH_TRUSTED_IPS || '').split(',').map(s => s.trim()).filter(Boolean)
 )
 
+const GLOBAL_API_KEY_LOG_INTERVAL_MS = 10 * 60 * 1000
+const GLOBAL_API_KEY_LOG_MAX_KEYS = 1000
+const globalApiKeyLastLogged = new Map<string, number>()
+
+/** True at most once per interval per caller key (bounded map). */
+export function shouldLogGlobalApiKeyUse(key: string, now: number = Date.now()): boolean {
+  const last = globalApiKeyLastLogged.get(key)
+  if (last !== undefined && now - last < GLOBAL_API_KEY_LOG_INTERVAL_MS) return false
+  if (globalApiKeyLastLogged.size >= GLOBAL_API_KEY_LOG_MAX_KEYS && last === undefined) {
+    const oldest = globalApiKeyLastLogged.keys().next().value
+    if (oldest !== undefined) globalApiKeyLastLogged.delete(oldest)
+  }
+  globalApiKeyLastLogged.delete(key)
+  globalApiKeyLastLogged.set(key, now)
+  return true
+}
+
 // Log once at startup if proxy auth is misconfigured.
 // Deferred to avoid DB access during module initialization.
 let _proxyAuthMisconfigWarned = false
@@ -472,8 +489,10 @@ export function getUserFromRequest(request: Request): User | null {
   if (apiKey && matchesGlobalApiKey(apiKey)) {
     // FR-D2: Log warning when global admin API key is used.
     // Prefer agent-scoped keys (POST /api/agents/{id}/keys) for least-privilege access.
+    // Throttled per agent/IP: polling agents would otherwise write a row and
+    // broadcast an SSE event on every request.
     try {
-      logSecurityEvent({
+      if (shouldLogGlobalApiKeyUse(`${agentName || ''}|${request.headers.get('x-real-ip') || 'unknown'}`)) logSecurityEvent({
         event_type: 'global_api_key_used',
         severity: 'info',
         source: 'auth',

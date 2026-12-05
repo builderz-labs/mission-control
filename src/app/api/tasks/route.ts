@@ -395,11 +395,14 @@ export async function PUT(request: NextRequest) {
     `);
 
     const actor = auth.user.username
+    // Only tasks that exist in this workspace are updated, counted and broadcast.
+    const updatedTasks: typeof tasks = []
 
     const transaction = db.transaction((tasksToUpdate: any[]) => {
       for (const task of tasksToUpdate) {
         const oldTask = db.prepare('SELECT * FROM tasks WHERE id = ? AND workspace_id = ?').get(task.id, workspaceId) as Task;
         if (!oldTask) continue;
+        updatedTasks.push(task)
 
         if (task.status === 'done' && !hasAegisApproval(db, task.id, workspaceId)) {
           throw new Error(`Aegis approval required for task ${task.id}`)
@@ -429,7 +432,7 @@ export async function PUT(request: NextRequest) {
     transaction(tasks);
 
     // Broadcast status changes to SSE clients + outbound sync
-    for (const task of tasks) {
+    for (const task of updatedTasks) {
       eventBus.broadcast('task.status_changed', {
         workspace_id: workspaceId,
         id: task.id,
@@ -444,7 +447,7 @@ export async function PUT(request: NextRequest) {
       }
     }
 
-    return NextResponse.json({ success: true, updated: tasks.length });
+    return NextResponse.json({ success: true, updated: updatedTasks.length });
   } catch (error) {
     logger.error({ err: error }, 'PUT /api/tasks error');
     const message = error instanceof Error ? error.message : 'Failed to update tasks'

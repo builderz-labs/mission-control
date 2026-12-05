@@ -119,3 +119,4 @@ DELETE /api/connect  →  Agent set offline (if no other connections)
 - Each agent can only have one active connection at a time. A new `POST /api/connect` for the same agent deactivates the previous connection.
 - The `sessionId` format for token reporting follows `{agentName}:{chatType}` convention (e.g., `my-agent:chat`, `my-agent:cli`).
 - Heartbeat responses include pending work items (assigned tasks, mentions, notifications) so CLI tools can act on them.
+- If your CLI tool claims its own tasks, set the agent's `config.dispatchModel` to `"manual"` (or `"external"` / `"none"`) so the built-in scheduler never claims or dispatches tasks assigned to it.

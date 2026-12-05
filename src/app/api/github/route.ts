@@ -347,7 +347,9 @@ function handleStatus(workspaceId: number) {
 async function handleGitHubStats() {
   const token = await getGitHubToken()
   if (!token) {
-    return NextResponse.json({ error: 'GITHUB_TOKEN not configured' }, { status: 400 })
+    // Not configured is an expected state for the overview widget, not a bad
+    // request; returning 400 logged a console error on every dashboard load.
+    return NextResponse.json({ configured: false })
   }
 
   // Fetch user profile
