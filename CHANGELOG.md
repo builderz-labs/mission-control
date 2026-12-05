@@ -8,6 +8,35 @@ All notable changes to Mission Control are documented in this file.
 
 ---
 
+## [2.4.0] - 2026-12-05
+
+This release fixes seven security advisories reported through GitHub private vulnerability reporting, plus a large maintenance pass (Docker runtime, orchestration fixes, performance, reviewed community fixes). Self-hosted operators should upgrade promptly.
+
+### Security
+- Hermes agent creation could write a profile directory outside `~/.hermes/profiles` through a crafted agent name (operator role). Names with path separators or dot segments are now rejected for Hermes agents (GHSA-6p9c-vg7g-vxgj; duplicate report GHSA-qrr5-3ff3-98xq) (#1036).
+- Non-admin callers could point an agent's workspace at an arbitrary host directory via `gateway_config.workspace` / `config.workspace` / `openclaw_workspace_path`. Workspace locations set by non-admins must now be inside `OPENCLAW_STATE_DIR` (GHSA-q7vp-p665-qj52) (#1036).
+- Agent-scoped API keys could read and overwrite other agents' workspace files and SOUL content and read their diagnostics/attribution. These routes now enforce self-access like heartbeat and memory (GHSA-m853-89x5-hc89) (#1036).
+- Users in strict workspaces could reach host-level OpenClaw update/doctor, PTY setup and node routes. These now fail closed for strict workspaces (GHSA-vrmv-j47v-jqpc) (#1036).
+- The docs API accepted `..` segments after an allowed root prefix, and the MCP server placed unencoded ids into API paths. Dot segments are rejected and MCP path ids are percent-encoded (GHSA-hc99-4w4v-3r4g) (#1036).
+- The webhook destination guard missed IPv6 spellings of private IPv4 addresses (IPv4-mapped hex form, IPv4-compatible, NAT64) and the 6to4/Teredo transition ranges (GHSA-qcfx-4m9x-36q9, GHSA-qf6q-p6pp-4hvc) (#1036).
+- Webhooks: opt-in `MC_WEBHOOK_ALLOW_PRIVATE_CIDRS` for receivers that are private by design (link-local never allowed) and a 4 KB cap on receiver responses (#1034, closes #919).
+- docker-compose publishes on `127.0.0.1` by default; set `MC_BIND=0.0.0.0` to expose it (#1034).
+- Dependency overrides for cross-spawn ≥7.1.2, fflate ≥0.6.11 and minimatch 11.0.9 (#1034).
+
+### Fixed
+- Dispatch: `local/<model>` overrides are routed to `LOCAL_LLM_ENDPOINT` instead of the host Claude CLI; `config.dispatchModel = manual|external|none` excludes an agent from scheduler dispatch (closes #921); queue `max_capacity > 1` is honoured; bulk task updates count only tasks in the caller's workspace (#1034).
+- Windows runtime detection (closes #953), Windows disk snapshot, data-volume disk health, Ollama pricing, onboarding loading dialog, @mention selection, agent `workspace_path` resolution, installer pnpm fallback and `generate-env.sh` credentials (community fixes, credited as co-authors in #1034).
+- `/api/openclaw/doctor` reports a missing OpenClaw as a warning (`200 {installed:false}`) instead of an error (#1034).
+
+### Changed
+- Dashboard panels are code-split: first-load JS on `/overview` drops from 3.61 MB to 0.87 MB (#1034).
+- `global_api_key_used` security events are throttled per agent/IP (#1034).
+- Docker image: writable `.next/cache`, a real home for the `nextjs` user, Node 24.23, 757 MB → 708 MB (#1034).
+- `scripts/start-standalone.sh` binds to `MC_BIND_HOST` (default `0.0.0.0`) instead of the shell's `HOSTNAME` (#1034).
+- Dependencies: next 16.4.6, better-sqlite3 13, jsdom 30, vitest 4.1.12, @playwright/test 1.65.1 (#1034).
+
+---
+
 ## [2.3.0] - 2026-07-25
 
 This release patches 13 known dependency vulnerabilities (8 high severity), refreshes the test toolchain to current majors, and closes a locale-integrity gap. Self-hosted operators should upgrade promptly for the dependency fixes.
