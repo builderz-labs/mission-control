@@ -12,6 +12,8 @@ import { validateBody, createAgentSchema } from '@/lib/validation';
 import { runOpenClaw } from '@/lib/command';
 import { config as appConfig } from '@/lib/config';
 import { resolveWithin } from '@/lib/paths';
+import { resolveHermesProfileDir } from '@/lib/hermes-profile';
+import { checkAgentConfigWorkspace, checkWorkspaceOverride } from '@/lib/agent-workspace';
 import path from 'node:path';
 
 /**
@@ -185,6 +187,14 @@ export async function POST(request: NextRequest) {
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '');
 
+    const workspaceError =
+      checkAgentConfigWorkspace(auth.user.role, config) ||
+      checkAgentConfigWorkspace(auth.user.role, gateway_config) ||
+      checkWorkspaceOverride(auth.user.role, openclaw_workspace_path);
+    if (workspaceError) {
+      return NextResponse.json({ error: workspaceError }, { status: 403 });
+    }
+
     // Resolve template if specified
     let finalRole = role;
     let finalConfig: Record<string, any> = { ...config };
@@ -223,6 +233,17 @@ export async function POST(request: NextRequest) {
       .get(name, workspaceId);
     if (existingAgent) {
       return NextResponse.json({ error: 'Agent name already exists' }, { status: 409 });
+    }
+
+    if (runtime_type === 'hermes') {
+      try {
+        resolveHermesProfileDir(appConfig.homeDir, name)
+      } catch {
+        return NextResponse.json(
+          { error: 'Agent name cannot contain path separators or dot segments for Hermes agents' },
+          { status: 400 },
+        )
+      }
     }
 
     if (provision_openclaw_workspace) {
@@ -279,7 +300,7 @@ export async function POST(request: NextRequest) {
     if (runtime_type === 'hermes') {
       try {
         const { mkdirSync, writeFileSync, existsSync: fsExists } = require('node:fs')
-        const profileDir = path.join(appConfig.homeDir, '.hermes', 'profiles', name)
+        const profileDir = resolveHermesProfileDir(appConfig.homeDir, name)
         if (!fsExists(profileDir)) {
           mkdirSync(profileDir, { recursive: true })
           // Write config.yaml with model from agent config or default
@@ -417,6 +438,10 @@ export async function PUT(request: NextRequest) {
       }
       
       if (config !== undefined) {
+        const workspaceError = checkAgentConfigWorkspace(auth.user.role, config);
+        if (workspaceError) {
+          return NextResponse.json({ error: workspaceError }, { status: 403 });
+        }
         fieldsToUpdate.push('config = ?');
         params.push(JSON.stringify(config));
       }

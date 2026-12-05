@@ -7,6 +7,7 @@ const archiveOrphanTranscriptsForStateDir = vi.fn()
 const openClawMaintenanceLimiter = vi.fn()
 
 vi.mock('@/lib/auth', () => ({ requireRole }))
+vi.mock('@/lib/workspace-isolation', () => ({ denyUnscopedResourceForStrictWorkspace: () => null }))
 vi.mock('@/lib/command', () => ({ runOpenClaw }))
 vi.mock('@/lib/db', () => ({
   logAuditEvent: vi.fn(),

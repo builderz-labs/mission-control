@@ -7,6 +7,7 @@ import { eventBus } from '@/lib/event-bus'
 import { logger } from '@/lib/logger'
 import { runOpenClaw } from '@/lib/command'
 import { config as appConfig } from '@/lib/config'
+import { checkAgentConfigWorkspace } from '@/lib/agent-workspace'
 
 /**
  * GET /api/agents/[id] - Get a single agent by ID or name
@@ -78,6 +79,11 @@ export async function PUT(
 
     if (!agent) {
       return NextResponse.json({ error: 'Agent not found' }, { status: 404 })
+    }
+
+    const workspaceError = checkAgentConfigWorkspace(auth.user.role, gateway_config)
+    if (workspaceError) {
+      return NextResponse.json({ error: workspaceError }, { status: 403 })
     }
 
     const now = Math.floor(Date.now() / 1000)

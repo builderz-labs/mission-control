@@ -9,6 +9,7 @@ import { getAgentWorkspaceCandidates, readAgentWorkspaceFile } from '@/lib/agent
 import { requireRole } from '@/lib/auth';
 import { logger } from '@/lib/logger';
 import { denyUnscopedResourceForStrictWorkspace, getWorkspaceIsolation } from '@/lib/workspace-isolation';
+import { requireAgentSelfAccess } from '@/lib/enforcement/workspace-scope';
 
 function resolveAgentWorkspacePath(workspace: string): string {
   if (isAbsolute(workspace)) return resolve(workspace)
@@ -33,6 +34,8 @@ export async function GET(
     const db = getDatabase();
     const resolvedParams = await params;
     const agentId = resolvedParams.id;
+    const selfDeny = requireAgentSelfAccess(auth.user, agentId);
+    if (selfDeny) return selfDeny;
     const workspaceId = auth.user.workspace_id ?? 1;
     
     // Get agent by ID or name
@@ -121,6 +124,8 @@ export async function PUT(
     const db = getDatabase();
     const resolvedParams = await params;
     const agentId = resolvedParams.id;
+    const selfDeny = requireAgentSelfAccess(auth.user, agentId);
+    if (selfDeny) return selfDeny;
     const workspaceId = auth.user.workspace_id ?? 1;
     const body = await request.json();
     const { soul_content, template_name } = body;

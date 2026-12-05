@@ -9,6 +9,7 @@ import { getAgentWorkspaceCandidates, readAgentWorkspaceFile } from '@/lib/agent
 import { logger } from '@/lib/logger'
 import { denyUnscopedResourceForStrictWorkspace } from '@/lib/workspace-isolation'
 import { atomicReplaceFileSync } from '@/lib/atomic-file'
+import { requireAgentSelfAccess } from '@/lib/enforcement/workspace-scope'
 
 const ALLOWED_FILES = new Set([
   'agent.md',
@@ -61,6 +62,8 @@ export async function GET(
 
   try {
     const { id } = await params
+    const selfDeny = requireAgentSelfAccess(auth.user, id)
+    if (selfDeny) return selfDeny
     const db = getDatabase()
     const workspaceId = auth.user.workspace_id ?? 1
     const agent = getAgentByIdOrName(db, id, workspaceId)
@@ -113,6 +116,8 @@ export async function PUT(
 
   try {
     const { id } = await params
+    const selfDeny = requireAgentSelfAccess(auth.user, id)
+    if (selfDeny) return selfDeny
     const body = await request.json()
     const file = String(body?.file || '').trim()
     const content = String(body?.content || '')
