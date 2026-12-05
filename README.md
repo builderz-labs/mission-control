@@ -71,6 +71,14 @@ docker compose -f docker-compose.yml -f docker-compose.hardened.yml up -d
 The [deployment guide](docs/deployment.md) covers persistent data, TLS termination,
 gateway connectivity, and standalone builds.
 
+## Get it installed for you
+
+We offer a fixed-scope $750 install sprint if you would rather have us set Mission Control
+up. The sprint covers a Docker or standalone install on your server, auth and security
+hardening, and connecting your agents or gateways.
+
+Details: [builderz.dev/mission-control](https://builderz.dev/mission-control).
+
 ## What Mission Control governs
 
 The control plane sits above agent runtimes. It does not replace their reasoning or tool
