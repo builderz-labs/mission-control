@@ -73,11 +73,13 @@ gateway connectivity, and standalone builds.
 
 ## Get it installed for you
 
-We offer a fixed-scope $750 install sprint if you would rather have us set Mission Control
-up. The sprint covers a Docker or standalone install on your server, auth and security
+Self-hosting Mission Control stays free and open source. We offer a fixed-scope $750
+install sprint by Builderz if you would rather have us set Mission Control up. The
+sprint covers a Docker or standalone install on your server, auth and security
 hardening, and connecting your agents or gateways.
 
-Details: [builderz.dev/mission-control](https://builderz.dev/mission-control).
+Details: [builderz.dev/mission-control](https://builderz.dev/mission-control) or
+[hello@builderz.dev](mailto:hello@builderz.dev).
 
 ## What Mission Control governs
 
