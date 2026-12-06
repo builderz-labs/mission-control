@@ -73,11 +73,11 @@ gateway connectivity, and standalone builds.
 
 ## Get it installed for you
 
-We offer a fixed-scope $750 install sprint if you would rather have us set Mission Control
-up. The sprint covers a Docker or standalone install on your server, auth and security
-hardening, and connecting your agents or gateways.
+The $750 Mission Control install sprint covers a Docker or standalone installation on one
+machine you own, settings from the project's hardening guide, one supported agent runtime
+or gateway, and a short written handover.
 
-Details: [builderz.dev/mission-control](https://builderz.dev/mission-control).
+[View the $750 install sprint on Upwork](https://www.upwork.com/services/product/2129348377828117344).
 
 ## What Mission Control governs
 
