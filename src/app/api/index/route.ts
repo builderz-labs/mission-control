@@ -109,6 +109,7 @@ const endpoints: Endpoint[] = [
 
   // ── Settings ──────────────────────────────────────
   { path: '/api/settings', methods: ['GET', 'PATCH'], description: 'System settings', tag: 'Settings', auth: 'viewer/admin' },
+  { path: '/api/settings/general', methods: ['GET'], description: 'Non-sensitive general settings for navigation', tag: 'Settings', auth: 'viewer' },
   { path: '/api/integrations', methods: ['GET', 'PATCH'], description: 'Integration configuration', tag: 'Settings', auth: 'viewer/admin' },
   { path: '/api/skills', methods: ['GET', 'POST', 'PUT', 'DELETE'], description: 'Installed skills index and disk CRUD', tag: 'Settings', auth: 'viewer/operator' },
 
