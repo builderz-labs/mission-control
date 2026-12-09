@@ -59,6 +59,7 @@ describe.each(['global_en', 'cn_zh'])('MiniMax task dispatch in %s', (region) =>
   describe.each(['openai', 'anthropic'])('%s protocol', (protocol) => {
     it.each([
       ['first catalog choice', '', 'MiniMax-M3.1-Flash'],
+      ['explicit M4 ID', 'minimax/MiniMax-M4', 'MiniMax-M4'],
       ['explicit Flash ID', 'MiniMax-M3.1-Flash', 'MiniMax-M3.1-Flash'],
       ['saved M3 alias', 'minimax', 'MiniMax-M3'],
       ['saved M3 ID', 'minimax/MiniMax-M3', 'MiniMax-M3'],

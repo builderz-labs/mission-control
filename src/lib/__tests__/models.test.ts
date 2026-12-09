@@ -120,9 +120,10 @@ describe('classifyModelProvider (catalog-derived classification)', () => {
 })
 
 describe('MiniMax model catalog', () => {
-  it('offers Flash first and M3 only, while retaining legacy lookups', () => {
+  it('offers Flash, M4 and M3, while retaining legacy lookups', () => {
     expect(getAllModels().filter(m => m.provider === 'minimax').map(m => m.name)).toEqual([
       'minimax/MiniMax-M3.1-Flash',
+      'minimax/MiniMax-M4',
       'minimax/MiniMax-M3',
     ])
     expect(getModelByAlias('minimax-m3.1-flash')).toMatchObject({

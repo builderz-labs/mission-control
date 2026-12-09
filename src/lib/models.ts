@@ -64,6 +64,16 @@ export const MODEL_CATALOG: ModelConfig[] = [
     thinking: ['adaptive'],
   },
   {
+    alias: 'minimax-m4',
+    name: 'minimax/MiniMax-M4',
+    provider: 'minimax',
+    description: 'Multimodal reasoning model',
+    costPerMTok: { input: 0.8, output: 3.1, cacheRead: 0.05, cacheWrite: null },
+    contextWindow: 1_000_000,
+    inputModalities: ['text', 'image', 'video'],
+    thinking: ['adaptive'],
+  },
+  {
     // Preserve the existing alias for saved M3 configurations.
     alias: 'minimax',
     name: 'minimax/MiniMax-M3',
