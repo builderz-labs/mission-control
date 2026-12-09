@@ -79,6 +79,39 @@ export interface GnapTask {
 
 // ── Git helpers ────────────────────────────────────────────────
 
+// Fallback author for GNAP commits when git has no identity configured (fresh
+// Docker container, CI runner). Without it `git commit` aborts with "Author
+// identity unknown" and GNAP init/sync fails. A configured user.name/user.email
+// or GIT_AUTHOR_*/GIT_COMMITTER_* env vars always take precedence.
+const FALLBACK_GIT_NAME = 'Mission Control'
+const FALLBACK_GIT_EMAIL = 'mission-control@localhost'
+
+function hasGitConfig(repoPath: string, key: string): boolean {
+  try {
+    execFileSync('git', ['config', '--get', key], {
+      cwd: repoPath,
+      timeout: 5_000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+function commitIdentityEnv(repoPath: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env }
+  if (!env.GIT_AUTHOR_NAME && !env.GIT_COMMITTER_NAME && !hasGitConfig(repoPath, 'user.name')) {
+    env.GIT_AUTHOR_NAME = FALLBACK_GIT_NAME
+    env.GIT_COMMITTER_NAME = FALLBACK_GIT_NAME
+  }
+  if (!env.GIT_AUTHOR_EMAIL && !env.GIT_COMMITTER_EMAIL && !hasGitConfig(repoPath, 'user.email')) {
+    env.GIT_AUTHOR_EMAIL = FALLBACK_GIT_EMAIL
+    env.GIT_COMMITTER_EMAIL = FALLBACK_GIT_EMAIL
+  }
+  return env
+}
+
 function git(repoPath: string, args: string[]): string {
   try {
     return execFileSync('git', args, {
@@ -86,6 +119,7 @@ function git(repoPath: string, args: string[]): string {
       encoding: 'utf-8',
       timeout: 15_000,
       stdio: ['pipe', 'pipe', 'pipe'],
+      ...(args[0] === 'commit' ? { env: commitIdentityEnv(repoPath) } : {}),
     }).trim()
   } catch (err: any) {
     const stderr = err.stderr?.toString?.() || ''

@@ -202,6 +202,23 @@ they do not replace provenance verification.
 
 ---
 
+### Webhook destinations
+
+Webhooks refuse loopback, RFC1918, CGNAT, link-local/metadata, multicast and
+IPv6 ULA/link-local destinations. The check runs when the webhook is saved
+(IP literals) and again after DNS resolution on every delivery.
+
+Deployments whose receivers are private by design (overlay networks,
+same-compose receivers) can opt in per range:
+
+```bash
+MC_WEBHOOK_ALLOW_PRIVATE_CIDRS=10.8.0.0/16,172.18.0.0/16
+```
+
+Only the listed ranges are allowed. Link-local ranges (169.254.0.0/16,
+fe80::/10) and `/0` entries are always ignored, and `localhost`-style host
+names stay blocked; use the IP address instead.
+
 ## OpenClaw Gateway Hardening
 
 Mission Control acts as the mothership for your OpenClaw fleet. The installer automatically checks and repairs common OpenClaw configuration issues.

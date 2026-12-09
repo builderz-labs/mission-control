@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { isAbsolute, resolve } from 'node:path'
+import { isAbsolute, resolve, sep } from 'node:path'
 import { config } from '@/lib/config'
 import { resolveWithin } from '@/lib/paths'
 
@@ -9,7 +9,11 @@ function resolvePath(candidate: string): string {
   return resolveWithin(config.openclawStateDir, candidate)
 }
 
-export function getAgentWorkspaceCandidates(agentConfig: any, agentName: string): string[] {
+export function getAgentWorkspaceCandidates(
+  agentConfig: any,
+  agentName: string,
+  workspacePath?: string | null,
+): string[] {
   const out: string[] = []
   const seen = new Set<string>()
   const push = (value?: string | null) => {
@@ -32,6 +36,8 @@ export function getAgentWorkspaceCandidates(agentConfig: any, agentName: string)
   const openclawId = openclawIdRaw.toLowerCase().replace(/[^a-z0-9._-]+/g, '-')
 
   push(rawWorkspace || null)
+  // Set by local agent sync (agents.workspace_path) for agents found on disk.
+  push(typeof workspacePath === 'string' && workspacePath.trim() ? workspacePath.trim() : null)
   push(`workspace-${openclawId}`)
   push(`agents/${openclawId}`)
   push('workspace')
@@ -57,4 +63,36 @@ export function readAgentWorkspaceFile(
     }
   }
   return { content: '', path: null, exists: false }
+}
+
+/**
+ * Write-time guard for caller-supplied agent workspace locations.
+ * Admins may point an agent at any directory. Other roles (operator) may only
+ * use locations inside OPENCLAW_STATE_DIR, so an agent config can never be used
+ * to make the dashboard read or write arbitrary host paths.
+ * Returns an error message, or null when the value is acceptable.
+ */
+export function checkWorkspaceOverride(role: string | undefined, value: unknown): string | null {
+  if (value === undefined || value === null || value === '') return null
+  if (typeof value !== 'string') return 'workspace must be a string'
+  if (value.includes('\0')) return 'workspace contains invalid characters'
+  if (role === 'admin') return null
+  const root = config.openclawStateDir
+  if (!root) return 'workspace overrides require an admin when OPENCLAW_STATE_DIR is not configured'
+  try {
+    const target = isAbsolute(value) ? resolve(value) : resolveWithin(root, value)
+    const resolvedRoot = resolve(root)
+    if (target !== resolvedRoot && !target.startsWith(resolvedRoot + sep)) {
+      return 'workspace must be inside OPENCLAW_STATE_DIR unless you are an admin'
+    }
+  } catch {
+    return 'workspace must be inside OPENCLAW_STATE_DIR unless you are an admin'
+  }
+  return null
+}
+
+/** Checks `workspace` on an agent config object (see checkWorkspaceOverride). */
+export function checkAgentConfigWorkspace(role: string | undefined, agentConfig: unknown): string | null {
+  if (!agentConfig || typeof agentConfig !== 'object') return null
+  return checkWorkspaceOverride(role, (agentConfig as Record<string, unknown>).workspace)
 }

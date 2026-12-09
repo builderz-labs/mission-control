@@ -6,6 +6,7 @@ import { hostPackageInstallLimiter } from '@/lib/rate-limit'
 import { isTmuxAvailable } from '@/lib/pty-manager'
 import { logger } from '@/lib/logger'
 import { installTmuxSchema, validateBody } from '@/lib/validation'
+import { denyUnscopedResourceForStrictWorkspace } from '@/lib/workspace-isolation'
 
 const log = logger.child({ module: 'pty-setup' })
 const EXEC_OPTIONS: ExecFileSyncOptionsWithStringEncoding = {
@@ -21,6 +22,8 @@ const EXEC_OPTIONS: ExecFileSyncOptionsWithStringEncoding = {
 export async function GET(request: NextRequest) {
   const auth = requireRole(request, 'viewer')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const isolationDeny = denyUnscopedResourceForStrictWorkspace(auth.user, 'host_administration', new URL(request.url).pathname)
+  if (isolationDeny) return isolationDeny
 
   const tmuxInstalled = isTmuxAvailable()
   let tmuxVersion: string | null = null
@@ -63,6 +66,8 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const auth = requireRole(request, 'admin')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const isolationDeny = denyUnscopedResourceForStrictWorkspace(auth.user, 'host_administration', new URL(request.url).pathname)
+  if (isolationDeny) return isolationDeny
 
   const limitKey = `${auth.user.tenant_id ?? 1}:${auth.user.workspace_id ?? 1}:${auth.user.id}`
   const limited = hostPackageInstallLimiter(limitKey)

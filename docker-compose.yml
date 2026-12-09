@@ -3,7 +3,11 @@ services:
     build: .
     container_name: mission-control
     ports:
-      - "${MC_PORT:-3000}:${PORT:-3000}"
+      # Published on loopback only by default: the dashboard can open terminals
+      # and spawn agent runtimes, so don't expose it to the LAN by accident.
+      # To listen on all interfaces (e.g. behind your own TLS proxy on another
+      # host), set MC_BIND=0.0.0.0 in .env.
+      - "${MC_BIND:-127.0.0.1}:${MC_PORT:-3000}:${PORT:-3000}"
     environment:
       - PORT=${PORT:-3000}
       # ── Server-side gateway connection (MC backend → gateway) ──
@@ -42,7 +46,9 @@ services:
     read_only: true
     tmpfs:
       - /tmp
-      - /app/.next/cache
+      # Owned by the image's nextjs user (uid/gid 1001); a bare tmpfs is root:root 0755
+      # and Next's image/fetch cache would fail with EACCES.
+      - /app/.next/cache:uid=1001,gid=1001,mode=0755
     cap_drop:
       - ALL
     cap_add:

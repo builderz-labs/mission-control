@@ -2,42 +2,11 @@
 
 import { createElement, useEffect, useMemo, useState } from 'react'
 import { usePathname, useRouter } from 'next/navigation'
+import dynamic from 'next/dynamic'
 import { NavRail } from '@/components/layout/nav-rail'
 import { HeaderBar } from '@/components/layout/header-bar'
 import { LiveFeed } from '@/components/layout/live-feed'
 import { Dashboard } from '@/components/dashboard/dashboard'
-import { LogViewerPanel } from '@/components/panels/log-viewer-panel'
-import { CronManagementPanel } from '@/components/panels/cron-management-panel'
-import { MemoryBrowserPanel } from '@/components/panels/memory-browser-panel'
-import { CostTrackerPanel } from '@/components/panels/cost-tracker-panel'
-import { TaskBoardPanel } from '@/components/panels/task-board-panel'
-import { ActivityFeedPanel } from '@/components/panels/activity-feed-panel'
-import { AgentSquadPanelPhase3 } from '@/components/panels/agent-squad-panel-phase3'
-import { AgentCommsPanel } from '@/components/panels/agent-comms-panel'
-import { StandupPanel } from '@/components/panels/standup-panel'
-import { OrchestrationBar } from '@/components/panels/orchestration-bar'
-import { NotificationsPanel } from '@/components/panels/notifications-panel'
-import { UserManagementPanel } from '@/components/panels/user-management-panel'
-import { AuditTrailPanel } from '@/components/panels/audit-trail-panel'
-import { WebhookPanel } from '@/components/panels/webhook-panel'
-import { SettingsPanel } from '@/components/panels/settings-panel'
-import { GatewayConfigPanel } from '@/components/panels/gateway-config-panel'
-import { IntegrationsPanel } from '@/components/panels/integrations-panel'
-import { AlertRulesPanel } from '@/components/panels/alert-rules-panel'
-import { MultiGatewayPanel } from '@/components/panels/multi-gateway-panel'
-import { GatewayControlPanel } from '@/components/panels/gateway-control-panel'
-import { SuperAdminPanel } from '@/components/panels/super-admin-panel'
-import { OfficePanel } from '@/components/panels/office-panel'
-import { GitHubSyncPanel } from '@/components/panels/github-sync-panel'
-import { SkillsPanel } from '@/components/panels/skills-panel'
-import { LocalAgentsDocPanel } from '@/components/panels/local-agents-doc-panel'
-import { ChannelsPanel } from '@/components/panels/channels-panel'
-import { DebugPanel } from '@/components/panels/debug-panel'
-import { SecurityAuditPanel } from '@/components/panels/security-audit-panel'
-import { NodesPanel } from '@/components/panels/nodes-panel'
-import { ExecApprovalPanel } from '@/components/panels/exec-approval-panel'
-import { SystemMonitorPanel } from '@/components/panels/system-monitor-panel'
-import { ChatPagePanel } from '@/components/panels/chat-page-panel'
 import { ChatPanel } from '@/components/chat/chat-panel'
 import { STORAGE_GATEWAY_URL } from '@/lib/device-identity'
 import { getPluginPanel } from '@/lib/plugins'
@@ -48,6 +17,7 @@ import { LocalModeBanner } from '@/components/layout/local-mode-banner'
 import { UpdateBanner } from '@/components/layout/update-banner'
 import { OpenClawUpdateBanner } from '@/components/layout/openclaw-update-banner'
 import { OpenClawDoctorBanner } from '@/components/layout/openclaw-doctor-banner'
+import { panelDisplayName } from '@/lib/panel-display-name'
 import { OnboardingWizard } from '@/components/onboarding/onboarding-wizard'
 import { Loader } from '@/components/ui/loader'
 import { ProjectManagerModal } from '@/components/modals/project-manager-modal'
@@ -60,6 +30,42 @@ import { clearOnboardingDismissedThisSession, clearOnboardingReplayFromStart, ge
 import { Button } from '@/components/ui/button'
 import { useMissionControl, type CurrentUser } from '@/store'
 import { apiFetch, ApiError } from '@/lib/api-client'
+
+// Panels are code-split: only the active panel's JS is loaded, keeping the
+// initial dashboard bundle small (32 panels were previously bundled eagerly).
+const panelLoading = () => <Loader variant="panel" />
+const LogViewerPanel = dynamic(() => import('@/components/panels/log-viewer-panel').then(mod => mod.LogViewerPanel), { loading: panelLoading })
+const CronManagementPanel = dynamic(() => import('@/components/panels/cron-management-panel').then(mod => mod.CronManagementPanel), { loading: panelLoading })
+const MemoryBrowserPanel = dynamic(() => import('@/components/panels/memory-browser-panel').then(mod => mod.MemoryBrowserPanel), { loading: panelLoading })
+const CostTrackerPanel = dynamic(() => import('@/components/panels/cost-tracker-panel').then(mod => mod.CostTrackerPanel), { loading: panelLoading })
+const TaskBoardPanel = dynamic(() => import('@/components/panels/task-board-panel').then(mod => mod.TaskBoardPanel), { loading: panelLoading })
+const ActivityFeedPanel = dynamic(() => import('@/components/panels/activity-feed-panel').then(mod => mod.ActivityFeedPanel), { loading: panelLoading })
+const AgentSquadPanelPhase3 = dynamic(() => import('@/components/panels/agent-squad-panel-phase3').then(mod => mod.AgentSquadPanelPhase3), { loading: panelLoading })
+const AgentCommsPanel = dynamic(() => import('@/components/panels/agent-comms-panel').then(mod => mod.AgentCommsPanel), { loading: panelLoading })
+const StandupPanel = dynamic(() => import('@/components/panels/standup-panel').then(mod => mod.StandupPanel), { loading: panelLoading })
+const OrchestrationBar = dynamic(() => import('@/components/panels/orchestration-bar').then(mod => mod.OrchestrationBar), { loading: panelLoading })
+const NotificationsPanel = dynamic(() => import('@/components/panels/notifications-panel').then(mod => mod.NotificationsPanel), { loading: panelLoading })
+const UserManagementPanel = dynamic(() => import('@/components/panels/user-management-panel').then(mod => mod.UserManagementPanel), { loading: panelLoading })
+const AuditTrailPanel = dynamic(() => import('@/components/panels/audit-trail-panel').then(mod => mod.AuditTrailPanel), { loading: panelLoading })
+const WebhookPanel = dynamic(() => import('@/components/panels/webhook-panel').then(mod => mod.WebhookPanel), { loading: panelLoading })
+const SettingsPanel = dynamic(() => import('@/components/panels/settings-panel').then(mod => mod.SettingsPanel), { loading: panelLoading })
+const GatewayConfigPanel = dynamic(() => import('@/components/panels/gateway-config-panel').then(mod => mod.GatewayConfigPanel), { loading: panelLoading })
+const IntegrationsPanel = dynamic(() => import('@/components/panels/integrations-panel').then(mod => mod.IntegrationsPanel), { loading: panelLoading })
+const AlertRulesPanel = dynamic(() => import('@/components/panels/alert-rules-panel').then(mod => mod.AlertRulesPanel), { loading: panelLoading })
+const MultiGatewayPanel = dynamic(() => import('@/components/panels/multi-gateway-panel').then(mod => mod.MultiGatewayPanel), { loading: panelLoading })
+const GatewayControlPanel = dynamic(() => import('@/components/panels/gateway-control-panel').then(mod => mod.GatewayControlPanel), { loading: panelLoading })
+const SuperAdminPanel = dynamic(() => import('@/components/panels/super-admin-panel').then(mod => mod.SuperAdminPanel), { loading: panelLoading })
+const OfficePanel = dynamic(() => import('@/components/panels/office-panel').then(mod => mod.OfficePanel), { loading: panelLoading })
+const GitHubSyncPanel = dynamic(() => import('@/components/panels/github-sync-panel').then(mod => mod.GitHubSyncPanel), { loading: panelLoading })
+const SkillsPanel = dynamic(() => import('@/components/panels/skills-panel').then(mod => mod.SkillsPanel), { loading: panelLoading })
+const LocalAgentsDocPanel = dynamic(() => import('@/components/panels/local-agents-doc-panel').then(mod => mod.LocalAgentsDocPanel), { loading: panelLoading })
+const ChannelsPanel = dynamic(() => import('@/components/panels/channels-panel').then(mod => mod.ChannelsPanel), { loading: panelLoading })
+const DebugPanel = dynamic(() => import('@/components/panels/debug-panel').then(mod => mod.DebugPanel), { loading: panelLoading })
+const SecurityAuditPanel = dynamic(() => import('@/components/panels/security-audit-panel').then(mod => mod.SecurityAuditPanel), { loading: panelLoading })
+const NodesPanel = dynamic(() => import('@/components/panels/nodes-panel').then(mod => mod.NodesPanel), { loading: panelLoading })
+const ExecApprovalPanel = dynamic(() => import('@/components/panels/exec-approval-panel').then(mod => mod.ExecApprovalPanel), { loading: panelLoading })
+const SystemMonitorPanel = dynamic(() => import('@/components/panels/system-monitor-panel').then(mod => mod.SystemMonitorPanel), { loading: panelLoading })
+const ChatPagePanel = dynamic(() => import('@/components/panels/chat-page-panel').then(mod => mod.ChatPagePanel), { loading: panelLoading })
 
 interface GatewaySummary {
   id: number
@@ -522,10 +528,11 @@ const ESSENTIAL_PANELS = new Set([
 
 function ContentRouter({ tab }: { tab: string }) {
   const tp = useTranslations('page')
+  const tn = useTranslations('nav')
   const { dashboardMode, interfaceMode, setInterfaceMode } = useMissionControl()
   const navigateToPanel = useNavigateToPanel()
   const isLocal = dashboardMode === 'local'
-  const panelName = tab.replace(/-/g, ' ')
+  const panelName = panelDisplayName(tab, (key) => (tn.has(key) ? tn(key) : null))
 
   // Guard: show nudge for non-essential panels in essential mode
   if (interfaceMode === 'essential' && !ESSENTIAL_PANELS.has(tab)) {

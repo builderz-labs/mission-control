@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from 'crypto'
 import { lookup } from 'node:dns/promises'
-import { isIP } from 'node:net'
+import { BlockList, isIP } from 'node:net'
 import { eventBelongsToWorkspace, eventBus, type ServerEvent } from './event-bus'
 import { logger } from './logger'
 
@@ -33,17 +33,87 @@ interface DeliveryResult {
 // Backoff schedule in seconds: 30s, 5m, 30m, 2h, 8h
 const BACKOFF_SECONDS = [30, 300, 1800, 7200, 28800]
 
+const RESPONSE_BODY_READ_LIMIT = 4096
+
+/**
+ * Read up to `limit` bytes of a response body as text, then cancel the stream.
+ * Exported for tests.
+ */
+export async function readCappedText(res: Response, limit: number): Promise<string> {
+  if (!res.body) return ''
+  const reader = res.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    while (total < limit) {
+      const { done, value } = await reader.read()
+      if (done || !value) break
+      chunks.push(value)
+      total += value.byteLength
+    }
+  } finally {
+    await reader.cancel().catch(() => {})
+  }
+  const buf = Buffer.concat(chunks.map((c) => Buffer.from(c)))
+  return buf.subarray(0, limit).toString('utf8')
+}
+
 const MAX_RETRIES = parseInt(process.env.MC_WEBHOOK_MAX_RETRIES || '5', 10) || 5
 
 const WEBHOOK_BLOCKED_HOSTNAMES = new Set([
   'localhost', '0.0.0.0', 'metadata.google.internal', 'metadata.internal', 'instance-data',
 ])
 
-function isPrivateAddress(address: string): boolean {
+/**
+ * IPv4 address embedded in an IPv6 literal: IPv4-mapped (::ffff:a.b.c.d),
+ * IPv4-compatible (::a.b.c.d) and NAT64 (64:ff9b::a.b.c.d), in dotted or hex
+ * form. WHATWG URL parsing normalizes `[::ffff:127.0.0.1]` to
+ * `[::ffff:7f00:1]`, so the hex form must be handled too.
+ */
+function embeddedIPv4(address: string): string | null {
+  const m = address.match(/^(?:::ffff:|::|64:ff9b::)(?:(\d{1,3}(?:\.\d{1,3}){3})|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/)
+  if (!m) return null
+  if (m[1]) return m[1]
+  const hi = parseInt(m[2], 16)
+  const lo = parseInt(m[3], 16)
+  return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`
+}
+
+/** Expand an IPv6 literal to eight 16-bit groups, or null if it is not valid IPv6. */
+function ipv6Groups(address: string): number[] | null {
+  if (isIP(address) !== 6) return null
+  let text = address
+  const tail = text.match(/(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
+  if (tail) {
+    const [a, b, c, d] = tail.slice(1).map(Number)
+    text = text.slice(0, text.length - tail[0].length) + `${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`
+  }
+  const [head, rest] = text.split('::')
+  const h = head ? head.split(':') : []
+  const r = rest === undefined ? [] : rest ? rest.split(':') : []
+  const fill = rest === undefined ? 0 : 8 - h.length - r.length
+  const groups = [...h, ...Array(Math.max(fill, 0)).fill('0'), ...r].map((g) => parseInt(g, 16))
+  return groups.length === 8 && groups.every((g) => Number.isInteger(g)) ? groups : null
+}
+
+/**
+ * IPv6 transition ranges that tunnel to IPv4 hosts and have no legitimate use
+ * as webhook targets: 6to4 (2002::/16), Teredo (2001::/32) and the local-use
+ * NAT64 prefix (64:ff9b:1::/48).
+ */
+function isTransitionRange(address: string): boolean {
+  const g = ipv6Groups(address)
+  if (!g) return false
+  return g[0] === 0x2002 || (g[0] === 0x2001 && g[1] === 0) || (g[0] === 0x64 && g[1] === 0xff9b && g[2] === 1)
+}
+
+export function isPrivateAddress(address: string): boolean {
   const normalized = address.toLowerCase().split('%')[0]
   if (normalized === '::1' || normalized === '::') return true
-  if (normalized.startsWith('fc') || normalized.startsWith('fd') || normalized.startsWith('fe8') || normalized.startsWith('fe9') || normalized.startsWith('fea') || normalized.startsWith('feb')) return true
-  if (normalized.startsWith('::ffff:')) return isPrivateAddress(normalized.slice(7))
+  if (normalized.startsWith('fc') || normalized.startsWith('fd') || /^fe[89a-f]/.test(normalized)) return true
+  if (isTransitionRange(normalized)) return true
+  const mapped = embeddedIPv4(normalized)
+  if (mapped) return isPrivateAddress(mapped)
   if (isIP(normalized) !== 4) return false
 
   const [a, b] = normalized.split('.').map(Number)
@@ -55,13 +125,53 @@ function isPrivateAddress(address: string): boolean {
     || (a === 198 && (b === 18 || b === 19))
 }
 
+/**
+ * Operator opt-in for private webhook destinations (issue #919):
+ * MC_WEBHOOK_ALLOW_PRIVATE_CIDRS="10.8.0.0/16,172.18.0.0/16,fd00:1234::/32".
+ * Unset means no private destination is allowed. Link-local ranges
+ * (169.254.0.0/16, fe80::/10 — cloud metadata) and /0 entries are never
+ * honoured.
+ */
+let allowCache: { raw: string; list: BlockList | null } | null = null
+
+function allowedPrivateCidrs(): BlockList | null {
+  const raw = (process.env.MC_WEBHOOK_ALLOW_PRIVATE_CIDRS || '').trim()
+  if (allowCache && allowCache.raw === raw) return allowCache.list
+  let list: BlockList | null = null
+  for (const entry of raw.split(',').map(e => e.trim()).filter(Boolean)) {
+    const [net, prefixStr] = entry.split('/')
+    const family = isIP(net)
+    const prefix = Number(prefixStr ?? (family === 6 ? 128 : 32))
+    if (!family || !Number.isInteger(prefix) || prefix < 1 || prefix > (family === 6 ? 128 : 32)) {
+      logger.warn({ entry }, 'Ignoring invalid MC_WEBHOOK_ALLOW_PRIVATE_CIDRS entry')
+      continue
+    }
+    list ??= new BlockList()
+    list.addSubnet(net, prefix, family === 6 ? 'ipv6' : 'ipv4')
+  }
+  allowCache = { raw, list }
+  return list
+}
+
+export function isAllowedPrivateDestination(address: string): boolean {
+  const list = allowedPrivateCidrs()
+  if (!list) return false
+  const normalized = address.toLowerCase().split('%')[0]
+  const ip = normalized.startsWith('::ffff:') ? normalized.slice(7) : normalized
+  const family = isIP(ip)
+  if (!family) return false
+  if (family === 4 && ip.startsWith('169.254.')) return false
+  if (family === 6 && /^fe[89ab]/.test(ip)) return false
+  return list.check(ip, family === 6 ? 'ipv6' : 'ipv4')
+}
+
 export function isBlockedWebhookUrl(urlStr: string): boolean {
   try {
     const url = new URL(urlStr)
     if (url.protocol !== 'https:' && url.protocol !== 'http:') return true
     const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
     if (!hostname || WEBHOOK_BLOCKED_HOSTNAMES.has(hostname) || hostname.endsWith('.local')) return true
-    return isIP(hostname) !== 0 && isPrivateAddress(hostname)
+    return isIP(hostname) !== 0 && isPrivateAddress(hostname) && !isAllowedPrivateDestination(hostname)
   } catch {
     return true
   }
@@ -71,7 +181,7 @@ async function assertSafeWebhookDestination(urlStr: string): Promise<void> {
   if (isBlockedWebhookUrl(urlStr)) throw new Error('Webhook URL resolves to a blocked destination')
   const hostname = new URL(urlStr).hostname.replace(/^\[|\]$/g, '')
   const addresses = await lookup(hostname, { all: true, verbatim: true })
-  if (addresses.length === 0 || addresses.some(({ address }) => isPrivateAddress(address))) {
+  if (addresses.length === 0 || addresses.some(({ address }) => isPrivateAddress(address) && !isAllowedPrivateDestination(address))) {
     throw new Error('Webhook URL resolves to a private or internal address')
   }
 }
@@ -254,19 +364,24 @@ async function deliverWebhook(
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), 10000)
 
-    const res = await fetch(webhook.url, {
-      method: 'POST',
-      headers,
-      body,
-      signal: controller.signal,
-      redirect: 'error',
-    })
+    try {
+      const res = await fetch(webhook.url, {
+        method: 'POST',
+        headers,
+        body,
+        signal: controller.signal,
+        redirect: 'error',
+      })
 
-    clearTimeout(timeout)
-    statusCode = res.status
-    responseBody = await res.text().catch(() => null)
-    if (responseBody && responseBody.length > 1000) {
-      responseBody = responseBody.slice(0, 1000) + '...'
+      statusCode = res.status
+      // Read at most a few KB, still under the 10s timeout: the receiver is
+      // untrusted and could otherwise drip or stream an unbounded body.
+      responseBody = await readCappedText(res, RESPONSE_BODY_READ_LIMIT).catch(() => null)
+      if (responseBody && responseBody.length > 1000) {
+        responseBody = responseBody.slice(0, 1000) + '...'
+      }
+    } finally {
+      clearTimeout(timeout)
     }
   } catch (err: any) {
     error = err.name === 'AbortError' ? 'Timeout (10s)' : err.message

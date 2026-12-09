@@ -76,125 +76,44 @@ What `deploy:standalone` does:
 
 ## Production (Docker)
 
-Preferred operator flow (Make controls docker compose):
-
 ```bash
-# 1) choose mode in .env
-#    MC_MODE=prod   # or dev
-#    OPENCLAW_ENABLED=1   # set 0 to run MC without OpenClaw stack
-
-# 2) run universal verbs
-make up
-make restart
-make down
-make status
+cp .env.example .env                      # optional; secrets are auto-generated if unset
+docker compose up -d                      # with gateway connectivity
+docker compose --profile standalone up -d # without an OpenClaw gateway
 ```
 
-### Mode-aware Make workflow (minimal commands)
-
-For day-to-day operations, see the [Daily Ops Cheatsheet](./ops-cheatsheet.md).
-
-Use `.env` + `.env.openclaw` as the single source of truth for mode/host/port/token values.
-
-- `MC_MODE=prod` → `docker-compose.yml`
-- `MC_MODE=dev` → `docker-compose-dev.yml`
-- `OPENCLAW_ENABLED=1` → `make <verb> all` includes OpenClaw
-- `OPENCLAW_ENABLED=0` → `make <verb> all` manages MC only
-
-Command grammar:
-
-```text
-make <verb> [all|mc|openclaw] [dev|prod]
-```
-
-- `all` is default scope.
-- `dev` / `prod` override `MC_MODE` for one command invocation.
-- Why no `--dev` / `--prod`: GNU Make consumes unknown `--xxx` tokens as Make options before Makefile goals are parsed, so mode overrides use positional tokens for deterministic behavior.
-- `make restart [scope]` is deterministic and always executes `make down [scope]` followed by `make up [scope]`.
-- With default `all` scope, `OPENCLAW_ENABLED=1` includes OpenClaw in both the down and up phases; `OPENCLAW_ENABLED=0` skips OpenClaw in both phases.
-
-Primary operator commands:
-
-| Workflow | Command |
-|---|---|
-| Start selected component(s) | `make up [all|mc|openclaw]` |
-| Restart selected component(s) | `make restart [all|mc|openclaw]` |
-| Stop selected component(s) | `make down [all|mc|openclaw]` |
-| Mode + endpoint health summary | `make status [all|mc|openclaw]` |
-| Refresh source/state only | `make update [all|mc|openclaw]` |
-| Force rebuild selected component(s) | `make rebuild [all|mc|openclaw]` |
-| Full maintenance (`update` + `rebuild` + `restart`) | `make upgrade [all|mc|openclaw]` |
-
-Mode override examples:
-
-```bash
-make restart dev
-make restart mc dev
-make status openclaw
-make upgrade prod
-```
-
-### `update` vs `upgrade`
-
-- `make update [scope]`
-  - Fast-forwards the current Mission Control branch from origin.
-  - For `scope=all`, if `OPENCLAW_ENABLED=1`, also refreshes OpenClaw source state.
-  - For `scope=openclaw`, refreshes OpenClaw source state regardless of `OPENCLAW_ENABLED`.
-  - Does **not** force an MC image rebuild and does **not** force restart.
-
-- `make upgrade [scope]`
-  - Runs update + rebuild + restart for selected scope.
-  - `scope=mc`: MC-only flow.
-  - `scope=openclaw`: OpenClaw update flow (`make openclaw-update`).
-  - `scope=all`: both flows; OpenClaw path runs when `OPENCLAW_ENABLED=1`.
-
-Minimum `.env` / `.env.openclaw` keys for this flow:
-
-```env
-# .env
-MC_MODE=prod
-OPENCLAW_ENABLED=1
-MC_URL_SCHEME=http
-MC_HOST=127.0.0.1
-MC_PORT=7012
-OPENCLAW_GATEWAY_TOKEN=...
-TELEGRAM_BOT_TOKEN=...
-TELEGRAM_NUMERIC_USER_ID=123456789
-TELEGRAM_DM_POLICY=pairing
-TELEGRAM_ALLOW_FROM=
-TELEGRAM_OWNER_ALLOW_FROM=
-# .env.openclaw (or keep in .env)
-OPENCLAW_GATEWAY_PORT=18789
-OPENCLAW_CONTROL_UI_PORT=18791
-OPENCLAW_GATEWAY_INTERNAL_PORT=18789
-OPENCLAW_STATUS_HOST=127.0.0.1
-```
-
-```bash
-docker compose up          # with gateway connectivity
-docker compose --profile standalone up   # without gateway (standalone mode)
-```
+Compose publishes the dashboard on **`127.0.0.1:${MC_PORT:-3000}` only**. To
+listen on another interface (for example when a TLS reverse proxy runs on a
+different host), set `MC_BIND=0.0.0.0` in `.env` and also set
+`MC_ALLOWED_HOSTS` to the public hostname.
 
 Or build and run manually:
 
 ```bash
 docker build -t mission-control .
-docker run -p 3000:3000 \
+docker run -p 127.0.0.1:3000:3000 \
   -v mission-control-data:/app/.data \
   -e AUTH_USER=admin \
   -e AUTH_PASS=your-secure-password \
-  -e API_KEY=your-api-key \
   -e OPENCLAW_GATEWAY_HOST=host.docker.internal \
   --add-host=host.docker.internal:host-gateway \
   mission-control
 ```
 
+If `AUTH_PASS` is unset, the first visit to `/setup` creates the admin account.
+If `AUTH_SECRET` / `API_KEY` are unset, the entrypoint generates them once and
+persists them in `/app/.data/.generated-secrets`.
+
 The Docker image:
-- Builds from `node:22-slim` with multi-stage build
-- Compiles `better-sqlite3` natively inside the container (Linux x64)
-- Uses Next.js standalone output for minimal image size
-- Runs as non-root user `nextjs`
+- Multi-stage build on `node:24-slim` (digest-pinned in the `Dockerfile`)
+- Compiles `better-sqlite3` and `node-pty` natively in the build stage
+- Uses Next.js standalone output; only Linux `node-pty` artifacts are shipped
+- Runs as the non-root user `nextjs` (uid/gid `1001`, home `/home/nextjs`)
+- Includes `git`, `curl`, `python3` and a C/C++ toolchain so the in-app agent
+  runtime installers (OpenClaw, Hermes) work inside the container
 - Exposes port 3000 (override with `-e PORT=8080`)
+- The default compose service runs with a read-only root filesystem, `cap_drop: ALL`,
+  `no-new-privileges`, and tmpfs mounts for `/tmp` and `/app/.next/cache`
 
 ### Gateway Connectivity from Docker
 
@@ -237,47 +156,37 @@ docker run -v /path/to/data:/app/.data ...
 - Set `MC_AUTO_BACKUP=1` (accepts `1`/`true`/`yes`/`on`) in your `.env` to enable automatic daily backups without toggling it in the UI.
 - The backup directory is created automatically when scheduled backups run, so the backup warning clears once the task executes.
 
-### Self-contained Operator Setup (Linux host with existing Claude Code / Codex CLIs)
+### Using host Claude Code / Codex CLIs from the container
 
-For an operator running MC on a Linux/Docker host who already has authenticated
-`claude` / `codex` / `opencode` CLIs in `~/.local/bin`, the default
-`docker-compose.yml` projects the host configuration into the container so MC
-can drive those same authenticated CLIs without re-login. This path runs MC
-**without** OpenClaw gateway (which is macOS-only).
-
-What the default compose does for this case:
-
-- **Image bakes `claude` and `codex` as a fallback** — if the host doesn't
-  have them in `~/.local/bin`, the container's installed copies are used.
-  The host's `~/.local/bin` comes first in `PATH`, so an authenticated host
-  install transparently shadows the baked one.
-- **Host home is bind-mounted** — `${HOME}/.local/bin`, `${HOME}/.bun`,
-  `${HOME}/.claude`, `${HOME}/.claude.json`, and `${HOME}/.local/share/claude`
-  are mounted under `/home/nextjs/...` inside the container, plus `${HOME}`
-  itself and `/mnt` are mounted at the same absolute paths so file paths the
-  user sees on the host work identically inside the container.
-- **Container runs as uid 1000** (the slim image's existing `node` user,
-  renamed `nextjs`) so bind-mounted host files (typical Linux uid 1000) are
-  read/written without `chown`.
-
-**Ports.** `docker-compose.yml` maps `${MC_PORT}` on the host to `${PORT}` in
-the container. The bundled `Makefile` computes its readiness/status URL from
-`MC_URL_SCHEME`, `MC_HOST`, and `MC_PORT` loaded from `.env`.
-
-**uid mismatch.** If your host user has uid ≠ 1000 (common on macOS, or
-multi-user Linux), edit `docker-compose.yml`:
+The image does **not** bundle `claude`, `codex` or `opencode`. Task dispatch
+looks for them on `PATH` and in `/home/nextjs/.local/bin`, so to let MC drive
+CLIs you already installed and authenticated on the host, add bind mounts to
+`docker-compose.yml` (or an override file), for example:
 
 ```yaml
-user: "$(id -u):$(id -g)"   # or hard-code your uid:gid
+services:
+  mission-control:
+    volumes:
+      - ${HOME}/.local/bin:/home/nextjs/.local/bin:ro
+      - ${HOME}/.claude:/home/nextjs/.claude
+      - ${HOME}/.claude.json:/home/nextjs/.claude.json
 ```
 
-Otherwise bind-mounted files in `${HOME}` will be read-only inside the
-container and Claude Code will fail to write its config.
+**uid mismatch.** The container runs as uid/gid `1001`. Host files owned by
+another uid (typically `1000` on Linux, `501` on macOS) are not writable inside
+the container. Either run the service as your own user:
 
-**Memory.** The compose file sets `memory: 2G` deploy limit. The upstream
-default of 512M OOM-kills MC when `/chat` opens a `node-pty` terminal and the
-task-dispatch loop is running concurrently. Do not lower this limit unless
-you are sure neither feature is in use.
+```yaml
+    user: "1000:1000"   # your `id -u`:`id -g`
+```
+
+or adjust ownership/permissions of the mounted paths. Note that with
+`read_only: true` only mounted volumes, `/app/.data` and the tmpfs mounts are
+writable.
+
+**Memory.** The compose file sets a `512M` memory limit. If you use `/chat`
+terminals (`node-pty`) together with heavy task dispatch, raise it (for
+example to `2G`) to avoid OOM kills.
 
 #### Direct API dispatch (gateway-free)
 
@@ -344,7 +253,7 @@ See `.env.example` for the full list. Key variables:
 | `PORT` | No | `3005` (direct) / `3000` (Docker) | Server port |
 | `OPENCLAW_HOME` | No | - | Legacy: parent home directory containing `.openclaw/`. Use `OPENCLAW_STATE_DIR` instead (see note below) |
 | `OPENCLAW_STATE_DIR` | No | `~/.openclaw` | Exact path to the OpenClaw state directory. Preferred over `OPENCLAW_HOME` — avoids double-nesting when the path already ends in `.openclaw` |
-| `OPENCLAW_TOOLS_PROFILE` | No | `coding` | Tool profile projected into OpenClaw config when the env var is present (compose injects the default) |
+| `OPENCLAW_TOOLS_PROFILE` | No | `coding` | Tool profile projected into OpenClaw config when the env var is present |
 | `OPENCLAW_SECURITY_WORKSPACE_ONLY` | No | `1` | Restrict filesystem tools to the workspace when set (env-driven) |
 | `OPENCLAW_SECURITY_DENY_AUTOMATION` | No | `1` | Deny automation tool group via env-driven bootstrap |
 | `OPENCLAW_SECURITY_DENY_RUNTIME` | No | `1` | Deny runtime tool group via env-driven bootstrap |
@@ -352,17 +261,18 @@ See `.env.example` for the full list. Key variables:
 | `OPENCLAW_SECURITY_SANDBOX_ALL` | No | `1` | Force `agents.defaults.sandbox.mode="all"` when set (env-driven) |
 | `MISSION_CONTROL_DATA_DIR` | No | `.data/` | Directory for all Mission Control data files (DB, tokens, etc.). Use an absolute path with the standalone server to survive rebuilds. |
 | `MC_ALLOWED_HOSTS` | No | `localhost,127.0.0.1` | Allowed hosts in production |
-| `MC_PORT` | No | `3000` | Host-side port that the bundled `docker-compose.yml` publishes the container's `PORT` on. The bundled `Makefile` expects `7012`. |
+| `MC_PORT` | No | `3000` | Host-side port that the bundled `docker-compose.yml` publishes the container's `PORT` on. |
+| `MC_BIND` | No | `127.0.0.1` | Host interface `docker-compose.yml` publishes on. Set `0.0.0.0` to expose on all interfaces (put TLS in front and set `MC_ALLOWED_HOSTS`). |
 | `ANTHROPIC_API_KEY` | No (Yes for direct dispatch) | - | Used when `dispatchModel` matches `claude-*` / `anthropic/*` and no gateway is available. |
 | `OPENAI_API_KEY` | No | - | Used when `dispatchModel` matches `gpt-*` / `o1-*` / `o3-*` / `openai/*`. |
 | `LOCAL_LLM_ENDPOINT` | No | `http://host.docker.internal:1234/v1` | OpenAI-compatible base URL (LMStudio default shown). Override for Ollama (`:11434/v1`) or a liteLLM proxy. |
 | `LOCAL_LLM_API_KEY` | No | - | Bearer token sent to `LOCAL_LLM_ENDPOINT`. Only needed for proxies that require auth (e.g. liteLLM with master key). |
 | `MC_HOST_SESSION_MODE` | No | `coexist` | Policy when MC `--resumes` a host Claude Code session that may have a live CLI attached. One of `coexist`, `block-active`, `nudge`. |
-| `NEXT_PUBLIC_CHAT_POLL_INTERVAL_MS` | No | `1500` (code) / `1000` (docker-compose) | `/chat` transcript poll cadence (ms) when the SSE channel drops. **Baked at build time**, so changing it requires `make rebuild`. |
+| `NEXT_PUBLIC_CHAT_POLL_INTERVAL_MS` | No | `1500` | `/chat` transcript poll cadence (ms) when the SSE channel drops. **Baked at build time**, so changing it requires rebuilding the image (`docker compose build`). |
 
 > **Sandbox runtime requirement**
 > 
-> Enabling sandbox mode via `OPENCLAW_SECURITY_SANDBOX_ALL=1` requires Docker access. Ensure the `mc-openclaw-gateway` service bind-mounts the host Docker socket (`/var/run/docker.sock`) as shown in `docker-compose-openclaw.yml`.
+> Enabling sandbox mode via `OPENCLAW_SECURITY_SANDBOX_ALL=1` requires Docker access. The OpenClaw gateway (not Mission Control) needs that access, e.g. by bind-mounting the host Docker socket (`/var/run/docker.sock`) into the gateway's container. Mission Control's own compose service never needs the Docker socket.
 
 > **Note — `OPENCLAW_HOME` vs `OPENCLAW_STATE_DIR`**
 >

@@ -8,6 +8,7 @@ import { archiveOrphanTranscriptsForStateDir } from '@/lib/openclaw-doctor-fix'
 import { parseOpenClawDoctorOutput } from '@/lib/openclaw-doctor'
 import { openClawMaintenanceLimiter } from '@/lib/rate-limit'
 import { openClawDoctorFixSchema, validateBody } from '@/lib/validation'
+import { denyUnscopedResourceForStrictWorkspace } from '@/lib/workspace-isolation'
 
 function getCommandDetail(error: unknown): { detail: string; code: number | null } {
   const err = error as {
@@ -22,6 +23,8 @@ function getCommandDetail(error: unknown): { detail: string; code: number | null
     code: typeof err?.code === 'number' ? err.code : null,
   }
 }
+
+const NOT_INSTALLED_MESSAGE = 'OpenClaw is not installed or not reachable'
 
 function isMissingOpenClaw(detail: string): boolean {
   return /enoent|not installed|not reachable|command not found/i.test(detail)
@@ -89,9 +92,23 @@ async function runAndCacheDoctor(): Promise<CachedDoctor> {
       // Don't cache "not installed" — the operator may install OpenClaw and
       // we want the next poll to pick that up immediately rather than waiting
       // out the TTL.
+      //
+      // "Not installed" is a normal state (standalone / local mode), not a bad
+      // request: answer 200 with installed:false so the banner and onboarding
+      // poll don't log a browser console error on every page load.
       const entry: CachedDoctor = {
-        payload: { error: 'OpenClaw is not installed or not reachable' },
-        status: 400,
+        payload: {
+          installed: false,
+          healthy: false,
+          level: 'warning',
+          category: 'general',
+          summary: NOT_INSTALLED_MESSAGE,
+          issues: [],
+          canFix: false,
+          raw: '',
+          error: NOT_INSTALLED_MESSAGE,
+        },
+        status: 200,
         fetchedAt: Date.now(),
       }
       return entry
@@ -112,6 +129,8 @@ export async function GET(request: Request) {
   if ('error' in auth) {
     return NextResponse.json({ error: auth.error }, { status: auth.status })
   }
+  const isolationDeny = denyUnscopedResourceForStrictWorkspace(auth.user, 'host_administration', new URL(request.url).pathname)
+  if (isolationDeny) return isolationDeny
 
   // 1) Cache hit — return immediately.
   const cached = doctorCache.cached
@@ -145,6 +164,8 @@ export async function POST(request: Request) {
   if ('error' in auth) {
     return NextResponse.json({ error: auth.error }, { status: auth.status })
   }
+  const isolationDeny = denyUnscopedResourceForStrictWorkspace(auth.user, 'host_administration', new URL(request.url).pathname)
+  if (isolationDeny) return isolationDeny
 
   const limitKey = `${auth.user.tenant_id ?? 1}:${auth.user.workspace_id ?? 1}:${auth.user.id}`
   const limited = openClawMaintenanceLimiter(limitKey)

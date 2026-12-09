@@ -9,6 +9,7 @@ import { getAgentWorkspaceCandidates, readAgentWorkspaceFile } from '@/lib/agent
 import { logger } from '@/lib/logger'
 import { denyUnscopedResourceForStrictWorkspace } from '@/lib/workspace-isolation'
 import { atomicReplaceFileSync } from '@/lib/atomic-file'
+import { requireAgentSelfAccess } from '@/lib/enforcement/workspace-scope'
 
 const ALLOWED_FILES = new Set([
   'agent.md',
@@ -61,13 +62,15 @@ export async function GET(
 
   try {
     const { id } = await params
+    const selfDeny = requireAgentSelfAccess(auth.user, id)
+    if (selfDeny) return selfDeny
     const db = getDatabase()
     const workspaceId = auth.user.workspace_id ?? 1
     const agent = getAgentByIdOrName(db, id, workspaceId)
     if (!agent) return NextResponse.json({ error: 'Agent not found' }, { status: 404 })
 
     const agentConfig = agent.config ? JSON.parse(agent.config) : {}
-    const candidates = getAgentWorkspaceCandidates(agentConfig, agent.name)
+    const candidates = getAgentWorkspaceCandidates(agentConfig, agent.name, agent.workspace_path)
     if (candidates.length === 0) {
       return NextResponse.json({ error: 'Agent workspace is not configured' }, { status: 400 })
     }
@@ -113,6 +116,8 @@ export async function PUT(
 
   try {
     const { id } = await params
+    const selfDeny = requireAgentSelfAccess(auth.user, id)
+    if (selfDeny) return selfDeny
     const body = await request.json()
     const file = String(body?.file || '').trim()
     const content = String(body?.content || '')
@@ -130,7 +135,7 @@ export async function PUT(
     if (!agent) return NextResponse.json({ error: 'Agent not found' }, { status: 404 })
 
     const agentConfig = agent.config ? JSON.parse(agent.config) : {}
-    const candidates = getAgentWorkspaceCandidates(agentConfig, agent.name)
+    const candidates = getAgentWorkspaceCandidates(agentConfig, agent.name, agent.workspace_path)
     const safeWorkspace = candidates[0]
     if (!safeWorkspace) {
       return NextResponse.json({ error: 'Agent workspace is not configured' }, { status: 400 })

@@ -19,6 +19,12 @@ function normalizeRelativePath(value: string): string {
   return String(value || '').replace(/\\/g, '/').replace(/^\/+/, '')
 }
 
+/** Dot segments and NUL bytes are never valid in a docs path; reject instead of resolving them. */
+function hasUnsafeSegment(normalized: string): boolean {
+  if (normalized.includes('\0')) return true
+  return normalized.split('/').some((segment) => segment === '.' || segment === '..')
+}
+
 function isWithinBase(base: string, candidate: string): boolean {
   if (candidate === base) return true
   return candidate.startsWith(base + sep)
@@ -77,6 +83,7 @@ export function listDocsRoots(): string[] {
 export function isDocsPathAllowed(relativePath: string): boolean {
   const normalized = normalizeRelativePath(relativePath)
   if (!normalized) return false
+  if (hasUnsafeSegment(normalized)) return false
 
   const baseDir = config.memoryDir
   if (!baseDir || !existsSync(baseDir)) return false

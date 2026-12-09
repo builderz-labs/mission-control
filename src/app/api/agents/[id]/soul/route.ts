@@ -9,6 +9,7 @@ import { getAgentWorkspaceCandidates, readAgentWorkspaceFile } from '@/lib/agent
 import { requireRole } from '@/lib/auth';
 import { logger } from '@/lib/logger';
 import { denyUnscopedResourceForStrictWorkspace, getWorkspaceIsolation } from '@/lib/workspace-isolation';
+import { requireAgentSelfAccess } from '@/lib/enforcement/workspace-scope';
 
 function resolveAgentWorkspacePath(workspace: string): string {
   if (isAbsolute(workspace)) return resolve(workspace)
@@ -33,6 +34,8 @@ export async function GET(
     const db = getDatabase();
     const resolvedParams = await params;
     const agentId = resolvedParams.id;
+    const selfDeny = requireAgentSelfAccess(auth.user, agentId);
+    if (selfDeny) return selfDeny;
     const workspaceId = auth.user.workspace_id ?? 1;
     
     // Get agent by ID or name
@@ -54,7 +57,7 @@ export async function GET(
     if (!isStrictWorkspace) {
       try {
         const agentConfig = agent.config ? JSON.parse(agent.config) : {}
-        const candidates = getAgentWorkspaceCandidates(agentConfig, agent.name)
+        const candidates = getAgentWorkspaceCandidates(agentConfig, agent.name, agent.workspace_path)
         const match = readAgentWorkspaceFile(candidates, ['soul.md', 'SOUL.md'])
         if (match.exists) {
           soulContent = match.content
@@ -121,6 +124,8 @@ export async function PUT(
     const db = getDatabase();
     const resolvedParams = await params;
     const agentId = resolvedParams.id;
+    const selfDeny = requireAgentSelfAccess(auth.user, agentId);
+    if (selfDeny) return selfDeny;
     const workspaceId = auth.user.workspace_id ?? 1;
     const body = await request.json();
     const { soul_content, template_name } = body;
@@ -181,7 +186,7 @@ export async function PUT(
     if (!isStrictWorkspace) {
       try {
         const agentConfig = agent.config ? JSON.parse(agent.config) : {}
-        const candidates = getAgentWorkspaceCandidates(agentConfig, agent.name)
+        const candidates = getAgentWorkspaceCandidates(agentConfig, agent.name, agent.workspace_path)
         const safeWorkspace = candidates[0]
         if (safeWorkspace) {
           const safeSoulPath = resolveWithin(safeWorkspace, 'soul.md')
