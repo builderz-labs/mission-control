@@ -180,12 +180,14 @@ MC_RETAIN_GATEWAY_SESSIONS_DAYS=90 # Gateway session history
 Dashboard-triggered OpenClaw and Hermes installations execute third-party
 shell installers. Local runtime installation is disabled by default. Enable it
 only after reviewing the source and rollback path. Mission Control also
-requires an operator-approved SHA-256 digest before either remote script can
-run:
+requires a full upstream commit SHA and an operator-approved SHA-256 digest
+for each remote script:
 
 ```env
 MC_ENABLE_RUNTIME_INSTALLS=1
+MC_OPENCLAW_INSTALLER_COMMIT=<reviewed 40-character commit SHA>
 MC_OPENCLAW_INSTALLER_SHA256=<64 lowercase hex characters>
+MC_HERMES_INSTALLER_COMMIT=<reviewed 40-character commit SHA>
 MC_HERMES_INSTALLER_SHA256=<64 lowercase hex characters>
 # Required only for per-user installs from the super-admin organization flow:
 MC_OPENCLAW_GIT_COMMIT=<reviewed 40-character commit SHA>
@@ -193,12 +195,19 @@ MC_CLAUDE_CODE_VERSION=<exact semver>
 MC_CODEX_VERSION=<exact semver>
 ```
 
-Download the installer separately through a trusted channel, inspect it, and
-calculate its digest with `sha256sum install.sh` (Linux) or
-`shasum -a 256 install.sh` (macOS). If the publisher changes the installer,
-the dashboard install fails closed until you review the new bytes and update
-the configured digest. Regex and optional AI review remain defense-in-depth;
-they do not replace provenance verification.
+Review `scripts/install.sh` at the selected commit in the official
+`openclaw/openclaw` or `NousResearch/hermes-agent` repository. Verify the
+commit and script through a trusted channel before recording the approved
+artifact's digest with `sha256sum install.sh` (Linux) or
+`shasum -a 256 install.sh` (macOS). Review both pins together before rotating
+them. Select a Hermes revision that supports `--skip-setup` and
+`--skip-computer-use`, and an OpenClaw revision that supports
+`--no-onboard`.
+
+The dashboard blocks installs with missing pins, mismatched bytes, or critical
+shell scanner findings. A critical finding can also block an authentic upstream
+script. Optional AI review provides a further check, and upstream installers
+can fetch additional dependencies beyond the pinned script.
 
 ---
 

@@ -9,7 +9,7 @@ import { isHermesInstalled, isHermesGatewayRunning, clearHermesDetectionCache } 
 import { isOpenCodeInstalled, getOpenCodeVersion, scanOpenCodeSessions } from './opencode-sessions'
 import { logger } from './logger'
 import {
-  isValidInstallerSha256,
+  resolvePinnedInstaller,
   resolvePinnedUserToolSpec,
   runtimeInstallsEnabled,
   verifyInstallerSha256,
@@ -34,22 +34,16 @@ interface ScriptReviewResult {
  * On failure, cleans up and returns null.
  */
 async function downloadAndReviewScript(
-  url: string,
-  expectedSha256: string,
+  runtime: 'openclaw' | 'hermes',
   job: InstallJob,
   env: NodeJS.ProcessEnv,
-  /**
-   * Rule IDs to treat as non-blocking for this call site only, because a human
-   * has already read every match in the pinned (SHA-256-verified) script and
-   * confirmed each one is inert help text (heredoc/echo), never executed code.
-   * Does not affect scanForInjection() itself or any other call site.
-   */
-  manuallyReviewedRuleIds: string[] = [],
 ): Promise<{ scriptPath: string; tempDir: string } | null> {
-  if (!isValidInstallerSha256(expectedSha256)) {
-    job.output += '> SECURITY: Installer blocked because no valid SHA-256 digest is configured.\n'
+  const artifact = resolvePinnedInstaller(runtime)
+  if ('error' in artifact) {
+    job.output += `> SECURITY: ${artifact.error}\n`
     return null
   }
+  const { url, sha256 } = artifact
 
   // 1. Download to unpredictable temp dir (prevents symlink race)
   const tempDir = mkdtempSync(join(tmpdir(), 'mc-install-'))
@@ -93,7 +87,7 @@ async function downloadAndReviewScript(
     return null
   }
 
-  const digest = verifyInstallerSha256(installerBytes, expectedSha256)
+  const digest = verifyInstallerSha256(installerBytes, sha256)
   if (!digest.valid) {
     job.output += `> SECURITY: Installer SHA-256 mismatch (received ${digest.actualSha256}).\n`
     rmSync(tempDir, { recursive: true, force: true })
@@ -101,25 +95,15 @@ async function downloadAndReviewScript(
   }
   job.output += `> Verified installer SHA-256: ${digest.actualSha256}\n`
 
-  const regexReport = scanForInjection(content, { context: 'shell' })
-  if (!regexReport.safe) {
-    const criticals = regexReport.matches.filter(m => m.severity === 'critical')
-    const waived = criticals.filter(m => manuallyReviewedRuleIds.includes(m.rule))
-    const blocking = criticals.filter(m => !manuallyReviewedRuleIds.includes(m.rule))
-    if (waived.length > 0) {
-      job.output += '> SECURITY: Manually pre-approved matches (verified as inert help text, not executed code):\n'
-      for (const m of waived) {
-        job.output += `>   [${m.rule}] ${m.description}: ${m.matched}\n`
-      }
+  const regexReport = scanForInjection(content, { context: 'shell', maxLength: content.length })
+  const criticals = regexReport.matches.filter(m => m.severity === 'critical')
+  if (criticals.length > 0) {
+    job.output += '> SECURITY: Downloaded script blocked by injection guard:\n'
+    for (const m of criticals) {
+      job.output += `>   [${m.rule}] ${m.description}: ${m.matched}\n`
     }
-    if (blocking.length > 0) {
-      job.output += '> SECURITY: Downloaded script blocked by injection guard:\n'
-      for (const m of blocking) {
-        job.output += `>   [${m.rule}] ${m.description}: ${m.matched}\n`
-      }
-      rmSync(tempDir, { recursive: true, force: true })
-      return null
-    }
+    rmSync(tempDir, { recursive: true, force: true })
+    return null
   }
 
   // 3. AI security review (if ANTHROPIC_API_KEY is available)
@@ -769,19 +753,7 @@ async function installOpenClawLocal(job: InstallJob): Promise<void> {
     CI: '1',
   }
   try {
-    // Download, review, then execute from secure temp dir
-    const reviewed = await downloadAndReviewScript(
-      'https://openclaw.ai/install.sh',
-      process.env.MC_OPENCLAW_INSTALLER_SHA256 || '',
-      job,
-      env,
-      // Manually reviewed 2026-09-04: both rules only match this script's own
-      // `cat <<EOF` usage banner and `echo` help text (print_usage() and the
-      // admin-rights fix hint) recommending how to re-run the installer —
-      // never executed. Confirmed against the full 4091-line script pinned by
-      // MC_OPENCLAW_INSTALLER_SHA256 above.
-      ['cmd-shell-metachar', 'cmd-pipe-download'],
-    )
+    const reviewed = await downloadAndReviewScript('openclaw', job, env)
     if (!reviewed) {
       job.status = 'failed'
       job.error = 'Installer download or security review failed'
@@ -791,10 +763,6 @@ async function installOpenClawLocal(job: InstallJob): Promise<void> {
 
     let result
     try {
-      // The real installer (openclaw.ai/install.sh) has no --non-interactive
-      // flag — that was written against the previous (dead get.openclaw.dev)
-      // installer. Its real equivalent is --no-onboard (see --help output).
-      // NONINTERACTIVE=1 / CI=1 in env already suppress any TTY prompts.
       result = await runCommand('bash', [reviewed.scriptPath, '--no-onboard'], {
         timeoutMs: 300_000, env,
         onData: (chunk) => { job.output += chunk },
@@ -845,33 +813,7 @@ async function installHermesLocal(job: InstallJob): Promise<void> {
     DEBIAN_FRONTEND: 'noninteractive',
   }
   try {
-    const hermesUrl = 'https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh'
-
-    // Download, review, then execute from secure temp dir
-    const reviewed = await downloadAndReviewScript(
-      hermesUrl,
-      process.env.MC_HERMES_INSTALLER_SHA256 || '',
-      job,
-      env,
-      // Manually reviewed 2026-09-05 against the FULL 3890-line script pinned by
-      // MC_HERMES_INSTALLER_SHA256 above -- every occurrence of both rules, not
-      // only the first one the scanner reports:
-      //   cmd-pipe-download: all 6 matches are comments documenting the public
-      //     curl-pipe-bash one-liner (lines 9, 12, 86, 579, 1405, 2940). None of
-      //     them is executed.
-      //   cmd-shell-metachar: the same comments plus ordinary command
-      //     substitution -- mktemp, dirname, node --version, and the curl that
-      //     reads the nodejs.org index to resolve a tarball name. No dynamically
-      //     fetched code.
-      // The script's one real download-and-run -- the cua-driver installer,
-      // which pipes an unpinned third-party script into /bin/bash and which
-      // cmd-pipe-download misses because of the absolute interpreter path -- is
-      // NOT waived: it is disabled with --skip-computer-use below.
-      // Note also that scanForInjection() caps at 50 000 chars (about line 1249
-      // of this 169 KB script), so the SHA-256 pin, not the regex scan, is what
-      // covers the remainder.
-      ['cmd-shell-metachar', 'cmd-pipe-download'],
-    )
+    const reviewed = await downloadAndReviewScript('hermes', job, env)
     if (!reviewed) {
       job.status = 'failed'
       job.error = 'Installer download or security review failed'
@@ -879,17 +821,9 @@ async function installHermesLocal(job: InstallJob): Promise<void> {
       return
     }
 
-    // Patch /dev/tty check for non-TTY environments before running
-    await runCommand('sed', ['-i.bak', 's/\\[ -e \\/dev\\/tty \\]/false/g', reviewed.scriptPath], { timeoutMs: 5_000 }).catch(() => {})
-
     let result
     try {
-      // --skip-computer-use: the cua-driver step pipes an unpinned third-party
-      // script (raw.githubusercontent.com/trycua/cua) straight into /bin/bash,
-      // which would defeat the SHA-256 pinning this code path exists for. That
-      // driver only powers desktop control, which is meaningless on a headless
-      // server; an operator who wants it can still run "hermes computer-use
-      // install" explicitly.
+      // Skip the computer-use driver, which runs a separate, unpinned installer.
       result = await runCommand('bash', [reviewed.scriptPath, '--skip-setup', '--skip-computer-use'], {
         timeoutMs: 600_000, env,
         onData: (chunk) => { job.output += chunk },
