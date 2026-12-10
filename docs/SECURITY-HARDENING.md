@@ -178,14 +178,15 @@ MC_RETAIN_GATEWAY_SESSIONS_DAYS=90 # Gateway session history
 ### 11. Runtime Installer Integrity
 
 Dashboard-triggered OpenClaw and Hermes installations execute third-party
-shell installers. Local runtime installation is disabled by default. Enable it
-only after reviewing the source and rollback path. Mission Control also
-requires an operator-approved SHA-256 digest before either remote script can
-run:
+shell installers. Local runtime installation is disabled by default. Before
+enabling it, review the rollback path and obtain a full upstream commit SHA
+and an independently verified SHA-256 digest for each remote script.
 
 ```env
 MC_ENABLE_RUNTIME_INSTALLS=1
+MC_OPENCLAW_INSTALLER_COMMIT=<reviewed 40-character commit SHA>
 MC_OPENCLAW_INSTALLER_SHA256=<64 lowercase hex characters>
+MC_HERMES_INSTALLER_COMMIT=<reviewed 40-character commit SHA>
 MC_HERMES_INSTALLER_SHA256=<64 lowercase hex characters>
 # Required only for per-user installs from the super-admin organization flow:
 MC_OPENCLAW_GIT_COMMIT=<reviewed 40-character commit SHA>
@@ -193,12 +194,28 @@ MC_CLAUDE_CODE_VERSION=<exact semver>
 MC_CODEX_VERSION=<exact semver>
 ```
 
-Download the installer separately through a trusted channel, inspect it, and
-calculate its digest with `sha256sum install.sh` (Linux) or
-`shasum -a 256 install.sh` (macOS). If the publisher changes the installer,
-the dashboard install fails closed until you review the new bytes and update
-the configured digest. Regex and optional AI review remain defense-in-depth;
-they do not replace provenance verification.
+Review `scripts/install.sh` at the selected commit in the official
+`openclaw/openclaw` or `NousResearch/hermes-agent` repository. Ask upstream for
+a signed checksum manifest or a verifiable release attestation that binds the
+exact installer bytes to that release and commit. Verify the signer or build
+identity against a trusted upstream source. Compare the manifest or attestation
+digest with the downloaded file using `sha256sum install.sh` (Linux) or
+`shasum -a 256 install.sh` (macOS). A hash calculated from the download alone
+cannot establish its provenance. Review both pins together before rotating them.
+
+Confirm that the pinned revision supports the dashboard's headless flags
+(`--no-onboard` for OpenClaw and `--skip-setup --skip-computer-use` for
+Hermes). Check what that invocation fetches and executes. The installer digest
+covers the script itself. Dependencies and bootstrap tools need their own
+integrity evidence.
+
+The dashboard checks the digest and scans the full script. A critical shell
+scanner finding blocks installation even when the digest matches. If release
+evidence is missing or the scanner blocks the script, keep dashboard installs
+disabled and provision the runtime separately using your verified deployment
+process. Make the CLI available to the Mission Control service user on its
+`PATH` or set `OPENCLAW_BIN` or `HERMES_BIN` to its executable path. Check
+that the dashboard detects the runtime after restarting the service.
 
 ---
 
