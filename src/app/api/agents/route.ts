@@ -6,6 +6,7 @@ import { writeAgentToConfig, enrichAgentConfigFromWorkspace } from '@/lib/agent-
 import { rotateClaudeBaseSession } from '@/lib/claude-code-sessions';
 import { logAuditEvent } from '@/lib/db';
 import { requireRole } from '@/lib/auth';
+import { requireAgentSelfAccess } from '@/lib/enforcement/workspace-scope';
 import { mutationLimiter } from '@/lib/rate-limit';
 import { logger } from '@/lib/logger';
 import { validateBody, createAgentSchema } from '@/lib/validation';
@@ -36,9 +37,17 @@ export async function GET(request: NextRequest) {
     const limit = Math.min(parseInt(searchParams.get('limit') || '50'), 200);
     const offset = parseInt(searchParams.get('offset') || '0');
 
+    // Agent-scoped non-admin keys may only read their own agent record
+    const scopedAgentName = auth.user.agent_name && auth.user.role !== 'admin' ? auth.user.agent_name : null;
+
     // Build dynamic query
     let query = 'SELECT * FROM agents WHERE workspace_id = ?';
     const params: any[] = [workspaceId];
+
+    if (scopedAgentName) {
+      query += ' AND name = ?';
+      params.push(scopedAgentName);
+    }
 
     if (!showHidden) {
       query += ' AND hidden = 0';
@@ -124,6 +133,10 @@ export async function GET(request: NextRequest) {
     // Get total count for pagination
     let countQuery = 'SELECT COUNT(*) as total FROM agents WHERE workspace_id = ?';
     const countParams: any[] = [workspaceId];
+    if (scopedAgentName) {
+      countQuery += ' AND name = ?';
+      countParams.push(scopedAgentName);
+    }
     if (!showHidden) {
       countQuery += ' AND hidden = 0';
     }
@@ -155,6 +168,12 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const auth = requireRole(request, 'operator');
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status });
+  if (auth.user.agent_name && auth.user.role !== 'admin') {
+    return NextResponse.json(
+      { error: 'Access denied: agent key may not create agents.' },
+      { status: 403 },
+    );
+  }
 
   const rateCheck = mutationLimiter(request);
   if (rateCheck) return rateCheck;
@@ -410,6 +429,11 @@ export async function PUT(request: NextRequest) {
     if (body.name) {
       // Single agent update
       const { name, status, last_activity, config, session_key, soul_content, role, runtime_type } = body;
+      if (typeof name !== 'string') {
+        return NextResponse.json({ error: 'Agent name must be a string' }, { status: 400 });
+      }
+      const selfDeny = requireAgentSelfAccess(auth.user, name);
+      if (selfDeny) return selfDeny;
       
       const agent = db
         .prepare('SELECT * FROM agents WHERE name = ? AND workspace_id = ?')

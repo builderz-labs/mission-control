@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole } from '@/lib/auth'
+import { requireAgentSelfAccess } from '@/lib/enforcement/workspace-scope'
 import { readLimiter } from '@/lib/rate-limit'
 import { logger } from '@/lib/logger'
 import {
@@ -25,6 +26,8 @@ export async function GET(request: NextRequest) {
     if (!agent) {
       return NextResponse.json({ error: 'Missing required parameter: agent' }, { status: 400 })
     }
+    const selfDeny = requireAgentSelfAccess(auth.user, agent)
+    if (selfDeny) return selfDeny
 
     const efficiency = analyzeTokenEfficiency(agent, hours, workspaceId)
     const toolPatterns = analyzeToolPatterns(agent, hours, workspaceId)
