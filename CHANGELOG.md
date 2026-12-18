@@ -8,6 +8,22 @@ All notable changes to Mission Control are documented in this file.
 
 ---
 
+## [2.4.1] - 2026-12-18
+
+This patch release closes two security advisories reported through GitHub private vulnerability reporting (an incomplete-fix follow-up to GHSA-m853-89x5-hc89 and a whitespace-padded workspace override bypass), along with installer and dependency maintenance updates since 2.4.0. Self-hosted operators should upgrade promptly.
+
+### Security
+- Non-admin agent-scoped API keys (`mca_...`) could still read and overwrite other agents through parent CRUD and sibling endpoints (`/api/agents`, `/api/agents/[id]`, `wake`, `hide`, `message`, `evals`, `optimize`, `register`, `comms`, `tasks/[id]/broadcast`, `sessions/[id]/control`, and `/api/v1/runs`). All of these routes now enforce `requireAgentSelfAccess`, `requireAgentTaskAccess`, or session-key ownership (GHSA-5xmx-rh59-cjq7; duplicate reports GHSA-48w9-rj26-6hxj, GHSA-cf6h-q6rq-7wg3, GHSA-7j33-chhj-jrmv) (#1052).
+- Operators could bypass `OPENCLAW_STATE_DIR` workspace confinement by passing a whitespace-padded absolute path (e.g. `" /path"`), because `checkWorkspaceOverride` validated the raw string while `getAgentWorkspaceCandidates` trimmed it. `checkWorkspaceOverride` now validates the trimmed path (GHSA-3fgx-q96r-xjp2) (#1052).
+
+### Fixed
+- `install.sh` now requires Node 22+ and deployment docs match the default port `3000` (#1047, closes #1046).
+
+### Maintenance
+- Dependency and GitHub Actions updates (#1039, #1043, #1044).
+
+---
+
 ## [2.4.0] - 2026-12-05
 
 This release fixes seven security advisories reported through GitHub private vulnerability reporting, plus a large maintenance pass (Docker runtime, orchestration fixes, performance, reviewed community fixes). Self-hosted operators should upgrade promptly.
