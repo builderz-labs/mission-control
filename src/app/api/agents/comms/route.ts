@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { getDatabase, Message } from "@/lib/db"
 import { requireRole } from '@/lib/auth'
+import { requireAgentSelfAccess } from '@/lib/enforcement/workspace-scope'
 import { logger } from '@/lib/logger'
 
 /**
@@ -19,7 +20,13 @@ export async function GET(request: NextRequest) {
     const limit = parseInt(searchParams.get("limit") || "100")
     const offset = parseInt(searchParams.get("offset") || "0")
     const since = searchParams.get("since")
-    const agent = searchParams.get("agent")
+    const requestedAgent = searchParams.get("agent")
+    if (requestedAgent) {
+      const selfDeny = requireAgentSelfAccess(auth.user, requestedAgent)
+      if (selfDeny) return selfDeny
+    }
+    const scopedAgentName = auth.user.agent_name && auth.user.role !== 'admin' ? auth.user.agent_name : null
+    const agent = requestedAgent || scopedAgentName
 
     // Session-thread comms feed used by coordinator + runtime sessions
     const commsPredicate = `
@@ -83,6 +90,10 @@ export async function GET(request: NextRequest) {
       graphQuery += " AND created_at > ?"
       graphParams.push(parseInt(since, 10))
     }
+    if (scopedAgentName) {
+      graphQuery += " AND (from_agent = ? OR to_agent = ?)"
+      graphParams.push(scopedAgentName, scopedAgentName)
+    }
     graphQuery += " GROUP BY from_agent, to_agent ORDER BY message_count DESC"
 
     const edges = db.prepare(graphQuery).all(...graphParams)
@@ -105,9 +116,10 @@ export async function GET(request: NextRequest) {
           AND lower(from_agent) NOT IN (${humanPlaceholders})
           AND lower(to_agent) NOT IN (${humanPlaceholders})
         GROUP BY to_agent
-      ) GROUP BY agent ORDER BY (sent + received) DESC
+      ) ${scopedAgentName ? "WHERE agent = ? " : ""}GROUP BY agent ORDER BY (sent + received) DESC
     `
-    const statsParams = [workspaceId, ...humanNames, ...humanNames, workspaceId, ...humanNames, ...humanNames]
+    const statsParams: any[] = [workspaceId, ...humanNames, ...humanNames, workspaceId, ...humanNames, ...humanNames]
+    if (scopedAgentName) statsParams.push(scopedAgentName)
     const agentStats = db.prepare(statsQuery).all(...statsParams)
 
     // 4. Total count

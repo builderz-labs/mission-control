@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getDatabase, db_helpers } from '@/lib/db'
 import { requireRole } from '@/lib/auth'
+import { requireAgentSelfAccess } from '@/lib/enforcement/workspace-scope'
 import { selfRegisterLimiter } from '@/lib/rate-limit'
 import { logAuditEvent } from '@/lib/db'
 import { eventBus } from '@/lib/event-bus'
@@ -44,6 +45,9 @@ export async function POST(request: NextRequest) {
       error: 'Invalid agent name. Use 1-63 alphanumeric characters, dots, hyphens, or underscores. Must start with alphanumeric.',
     }, { status: 400 })
   }
+
+  const selfDeny = requireAgentSelfAccess(auth.user, name)
+  if (selfDeny) return selfDeny
 
   if (!VALID_ROLES.includes(role)) {
     return NextResponse.json({

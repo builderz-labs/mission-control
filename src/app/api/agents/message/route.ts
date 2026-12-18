@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getDatabase, db_helpers } from '@/lib/db'
 import { runOpenClaw } from '@/lib/command'
 import { requireRole } from '@/lib/auth'
+import { requireAgentSelfAccess } from '@/lib/enforcement/workspace-scope'
 import { validateBody, createMessageSchema } from '@/lib/validation'
 import { mutationLimiter } from '@/lib/rate-limit'
 import { logger } from '@/lib/logger'
@@ -20,6 +21,8 @@ export async function POST(request: NextRequest) {
     const result = await validateBody(request, createMessageSchema)
     if ('error' in result) return result.error
     const { to, message } = result.data
+    const selfDeny = requireAgentSelfAccess(auth.user, to)
+    if (selfDeny) return selfDeny
     const from = auth.user.display_name || auth.user.username || 'system'
 
     // Scan message for injection — this gets forwarded directly to an agent
