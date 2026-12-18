@@ -4,7 +4,7 @@ Install and configure Mission Control on any Linux or macOS system.
 
 ## What This Skill Does
 
-1. Detects the target OS and available runtimes (Docker or Node.js 20+)
+1. Detects the target OS and available runtimes (Docker or Node.js 22+)
 2. Clones or updates the Mission Control repository
 3. Generates a secure `.env` with random credentials
 4. Starts the dashboard via Docker Compose or local Node.js
@@ -41,7 +41,7 @@ curl -fsSL https://raw.githubusercontent.com/builderz-labs/mission-control/main/
 ## Prerequisites
 
 - **Docker mode**: Docker Engine with Docker Compose v2
-- **Local mode**: Node.js 20+, pnpm (auto-installed via corepack if missing)
+- **Local mode**: Node.js 22+, pnpm (auto-installed via corepack if missing)
 - **Both**: git (to clone the repository)
 
 ## Post-Install

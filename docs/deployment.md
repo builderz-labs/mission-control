@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- **Node.js** >= 20 (LTS recommended)
+- **Node.js** >= 22 (24 LTS recommended; `.nvmrc` pins 24, matching the Docker image)
 - **pnpm** (installed via corepack: `corepack enable && corepack prepare pnpm@latest --activate`)
 
 ### Ubuntu / Debian
@@ -40,10 +40,10 @@ pnpm build
 pnpm start
 ```
 
-The `pnpm start` script binds to `0.0.0.0:3005`. Override with:
+The `pnpm start` script binds to `0.0.0.0:3000`. Override the port with `PORT`:
 
 ```bash
-PORT=3000 pnpm start
+PORT=8080 pnpm start
 ```
 
 **Important:** The production build bundles platform-specific native binaries. You must run `pnpm install` and `pnpm build` on the same OS and architecture as the target server. A build created on macOS will not work on Linux.
@@ -250,7 +250,7 @@ See `.env.example` for the full list. Key variables:
 | `AUTH_PASS` | Yes | - | Admin password |
 | `AUTH_PASS_B64` | No | - | Base64-encoded admin password (overrides `AUTH_PASS` if set) |
 | `API_KEY` | Yes | - | API key for headless access |
-| `PORT` | No | `3005` (direct) / `3000` (Docker) | Server port |
+| `PORT` | No | `3000` | Server port (direct and Docker) |
 | `OPENCLAW_HOME` | No | - | Legacy: parent home directory containing `.openclaw/`. Use `OPENCLAW_STATE_DIR` instead (see note below) |
 | `OPENCLAW_STATE_DIR` | No | `~/.openclaw` | Exact path to the OpenClaw state directory. Preferred over `OPENCLAW_HOME` — avoids double-nesting when the path already ends in `.openclaw` |
 | `OPENCLAW_TOOLS_PROFILE` | No | `coding` | Tool profile projected into OpenClaw config when the env var is present |
