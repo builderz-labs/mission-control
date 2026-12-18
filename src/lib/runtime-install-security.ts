@@ -26,6 +26,29 @@ export function verifyInstallerSha256(content: string | Buffer, expectedSha256: 
   return { valid: timingSafeEqual(actual, expected), actualSha256 }
 }
 
+const INSTALLER_SOURCES = {
+  openclaw: { repo: 'openclaw/openclaw', prefix: 'MC_OPENCLAW_INSTALLER' },
+  hermes: { repo: 'NousResearch/hermes-agent', prefix: 'MC_HERMES_INSTALLER' },
+} as const
+
+export function resolvePinnedInstaller(
+  runtime: keyof typeof INSTALLER_SOURCES,
+  env: Record<string, string | undefined> = process.env,
+): { url: string; sha256: string } | { error: string } {
+  const { repo, prefix } = INSTALLER_SOURCES[runtime]
+  const commit = env[`${prefix}_COMMIT`]?.trim().toLowerCase()
+  if (!commit || !/^[a-f0-9]{40}$/.test(commit)) {
+    return { error: `${prefix}_COMMIT must be a reviewed 40-character commit SHA` }
+  }
+
+  const sha256 = env[`${prefix}_SHA256`]?.trim()
+  if (!sha256 || !isValidInstallerSha256(sha256)) {
+    return { error: `${prefix}_SHA256 must be the operator-approved SHA-256 digest` }
+  }
+
+  return { url: `https://raw.githubusercontent.com/${repo}/${commit}/scripts/install.sh`, sha256 }
+}
+
 export function resolvePinnedUserToolSpec(
   tool: UserRuntimeTool,
   env: Record<string, string | undefined> = process.env,
