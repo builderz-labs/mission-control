@@ -8,6 +8,7 @@ import { logger } from '@/lib/logger'
 import { runOpenClaw } from '@/lib/command'
 import { config as appConfig } from '@/lib/config'
 import { checkAgentConfigWorkspace } from '@/lib/agent-workspace'
+import { requireAgentSelfAccess } from '@/lib/enforcement/workspace-scope'
 
 /**
  * GET /api/agents/[id] - Get a single agent by ID or name
@@ -22,6 +23,8 @@ export async function GET(
   try {
     const db = getDatabase()
     const { id } = await params
+    const selfDeny = requireAgentSelfAccess(auth.user, id)
+    if (selfDeny) return selfDeny
     const workspaceId = auth.user.workspace_id ?? 1;
 
     let agent
@@ -66,6 +69,8 @@ export async function PUT(
   try {
     const db = getDatabase()
     const { id } = await params
+    const selfDeny = requireAgentSelfAccess(auth.user, id)
+    if (selfDeny) return selfDeny
     const workspaceId = auth.user.workspace_id ?? 1;
     const body = await request.json()
     const { role, gateway_config, write_to_gateway } = body

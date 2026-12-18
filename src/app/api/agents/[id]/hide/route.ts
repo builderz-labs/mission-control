@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getDatabase } from '@/lib/db'
 import { requireRole } from '@/lib/auth'
+import { requireAgentSelfAccess } from '@/lib/enforcement/workspace-scope'
 import { logger } from '@/lib/logger'
 
 /**
@@ -16,6 +17,8 @@ export async function POST(
   try {
     const db = getDatabase()
     const { id } = await params
+    const selfDeny = requireAgentSelfAccess(auth.user, id)
+    if (selfDeny) return selfDeny
     const workspaceId = auth.user.workspace_id ?? 1
 
     const idNum = Number(id)
@@ -50,6 +53,8 @@ export async function DELETE(
   try {
     const db = getDatabase()
     const { id } = await params
+    const selfDeny = requireAgentSelfAccess(auth.user, id)
+    if (selfDeny) return selfDeny
     const workspaceId = auth.user.workspace_id ?? 1
 
     const idNum = Number(id)
