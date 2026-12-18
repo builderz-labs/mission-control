@@ -76,11 +76,13 @@ export function checkWorkspaceOverride(role: string | undefined, value: unknown)
   if (value === undefined || value === null || value === '') return null
   if (typeof value !== 'string') return 'workspace must be a string'
   if (value.includes('\0')) return 'workspace contains invalid characters'
+  const trimmed = value.trim()
+  if (trimmed === '') return null
   if (role === 'admin') return null
   const root = config.openclawStateDir
   if (!root) return 'workspace overrides require an admin when OPENCLAW_STATE_DIR is not configured'
   try {
-    const target = isAbsolute(value) ? resolve(value) : resolveWithin(root, value)
+    const target = isAbsolute(trimmed) ? resolve(trimmed) : resolveWithin(root, trimmed)
     const resolvedRoot = resolve(root)
     if (target !== resolvedRoot && !target.startsWith(resolvedRoot + sep)) {
       return 'workspace must be inside OPENCLAW_STATE_DIR unless you are an admin'

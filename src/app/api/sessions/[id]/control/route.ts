@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole } from '@/lib/auth'
 import { callOpenClawGateway } from '@/lib/openclaw-gateway'
-import { db_helpers } from '@/lib/db'
+import { getDatabase, db_helpers } from '@/lib/db'
 import { mutationLimiter } from '@/lib/rate-limit'
 import { logger } from '@/lib/logger'
 import { denyUnscopedResourceForStrictWorkspace } from '@/lib/workspace-isolation'
@@ -30,6 +30,20 @@ export async function POST(
         { error: 'Invalid session ID format' },
         { status: 400 }
       )
+    }
+
+    if (auth.user.agent_name && auth.user.role !== 'admin') {
+      const db = getDatabase()
+      const workspaceId = auth.user.workspace_id ?? 1
+      const ownAgent = db
+        .prepare('SELECT session_key FROM agents WHERE name = ? AND workspace_id = ?')
+        .get(auth.user.agent_name, workspaceId) as { session_key?: string | null } | undefined
+      if (!ownAgent?.session_key || ownAgent.session_key !== id) {
+        return NextResponse.json(
+          { error: 'Access denied: agent key may only control its own session.' },
+          { status: 403 }
+        )
+      }
     }
 
     if (!['monitor', 'pause', 'terminate'].includes(action)) {

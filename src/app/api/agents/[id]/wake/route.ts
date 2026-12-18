@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getDatabase, db_helpers } from '@/lib/db'
 import { runOpenClaw } from '@/lib/command'
 import { requireRole } from '@/lib/auth'
+import { requireAgentSelfAccess } from '@/lib/enforcement/workspace-scope'
 import { logger } from '@/lib/logger'
 
 export async function POST(
@@ -14,6 +15,8 @@ export async function POST(
   try {
     const resolvedParams = await params
     const agentId = resolvedParams.id
+    const selfDeny = requireAgentSelfAccess(auth.user, agentId)
+    if (selfDeny) return selfDeny
     const workspaceId = auth.user.workspace_id ?? 1;
     const body = await request.json().catch(() => ({}))
     const customMessage =
