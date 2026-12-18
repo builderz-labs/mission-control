@@ -4,6 +4,7 @@ import { getDatabase, logAuditEvent } from '@/lib/db'
 import { config } from '@/lib/config'
 import { mutationLimiter } from '@/lib/rate-limit'
 import { validateBody, updateSettingsSchema } from '@/lib/validation'
+import { SHOW_PROMO_LINKS_SETTING_KEY } from '@/lib/general-settings'
 
 interface SettingRow {
   key: string
@@ -38,6 +39,7 @@ const settingDefinitions: Record<string, { category: string; description: string
 
   // General
   'general.site_name': { category: 'general', description: 'Mission Control display name', default: 'Mission Control' },
+  [SHOW_PROMO_LINKS_SETTING_KEY]: { category: 'general', description: 'Show third-party promotion links in the navigation rail', default: 'true' },
   'general.auto_cleanup': { category: 'general', description: 'Enable automatic data cleanup', default: 'false' },
   'general.auto_backup': { category: 'general', description: 'Enable automatic daily backups', default: 'false' },
   'general.backup_retention_count': { category: 'general', description: 'Number of backup files to keep', default: '10' },
