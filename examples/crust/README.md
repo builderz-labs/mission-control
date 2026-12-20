@@ -35,3 +35,5 @@ implying an Aegis pass, and whether the example fails clearly on malformed
 or out-of-scope input. If you also want to reproduce Crust independently,
 start from the [pinned offline practice lab](https://github.com/Solizardking/Crust/tree/2345bcda58620082a3b9cd96cdd43a7cbfd4ac36/examples/solana-practice).
 Reviewing this adapter is not an audit or endorsement of the Crust compiler.
+
+[Independent Crust reproduction and private reporting guide](INDEPENDENT-REVIEW.md).
