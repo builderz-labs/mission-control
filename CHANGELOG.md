@@ -6,8 +6,14 @@ All notable changes to Mission Control are documented in this file.
 
 ## [Unreleased]
 
+---
+
+## [3.0.0] - 2026-12-25
+
+This security release completes the confinement of agent-scoped API keys and strict workspaces, and fixes header authentication that could be forged. It is a major version because of the breaking changes listed below. Self-hosted operators should upgrade promptly.
+
 ### Security
-- Agent-scoped, non-admin API keys (`mca_...`) are now confined to their own agent. Event streams, runs, sessions, transcripts, messages, notifications, activity, usage, search and task reads return only the calling agent's data. Workspace memory, docs, project details and workspace totals stay shared by the agents of a workspace, and agents can still create tasks for and message each other. Execution approvals, spawning, host sessions, terminals, gateways, nodes, skills, channels, integrations, pipelines, workflows, projects, alerts and quality reviews are refused.
+- Agent-scoped, non-admin API keys (`mca_...`) are now confined to their own agent. Event streams, runs, sessions, transcripts, messages, notifications, activity, usage, search and task reads return only the calling agent's data. Workspace memory, docs, project details and workspace totals stay shared by the agents of a workspace, and agents can still create tasks for and message each other. Execution approvals, spawning, host sessions, terminals, gateways, nodes, skills, channels, integrations, pipelines, workflows, projects, alerts and quality reviews are refused (#1059).
 - Agent keys can no longer change `session_key`, `config`, `gateway_config` or `runtime_type` on their own record, set dispatch options in task metadata (tools, budget, working directory, target session), or create tasks that are already done.
 - A new test fails when an API handler has no declared policy for agent keys.
 - Strict workspaces can no longer reach tenant and OS user administration, workspace creation, access requests, runtime docs, settings, key rotation, skills, channels, execution approvals, security scans or debug routes, or lift their own isolation.
@@ -20,6 +26,10 @@ All notable changes to Mission Control are documented in this file.
 - An agent key can no longer reassign a task that has dispatch settings, which includes any task the dispatcher has already run.
 - For agent keys, `payload.agentId` in `/api/adapters` must be the agent's name.
 - Automations that use an agent key for the refused functions above need an admin-scoped key or the global key.
+
+### Maintenance
+- Dependency and GitHub Actions updates (#1050, #1051, #1058).
+- The star-history chart refresh opens a pull request instead of pushing to `main` (#1060).
 
 ---
 

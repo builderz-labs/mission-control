@@ -741,7 +741,7 @@ for (const tool of TOOLS) {
 
 const SERVER_INFO = {
   name: 'mission-control',
-  version: '2.4.1',
+  version: '3.0.0',
 };
 
 const CAPABILITIES = {
