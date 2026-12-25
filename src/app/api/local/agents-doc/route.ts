@@ -4,6 +4,7 @@ import { constants } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { requireRole } from '@/lib/auth'
+import { denyConfinedAgent } from '@/lib/enforcement/workspace-scope'
 import { denyUnscopedResourceForStrictWorkspace } from '@/lib/workspace-isolation'
 
 async function findFirstReadable(paths: string[]): Promise<string | null> {
@@ -21,6 +22,8 @@ async function findFirstReadable(paths: string[]): Promise<string | null> {
 export async function GET(request: NextRequest) {
   const auth = requireRole(request, 'viewer')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const agentDeny = denyConfinedAgent(auth.user, 'read host files')
+  if (agentDeny) return agentDeny
   const isolationDeny = denyUnscopedResourceForStrictWorkspace(auth.user, 'host_administration', new URL(request.url).pathname)
   if (isolationDeny) return isolationDeny
 

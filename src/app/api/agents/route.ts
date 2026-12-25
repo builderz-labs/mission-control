@@ -6,7 +6,8 @@ import { writeAgentToConfig, enrichAgentConfigFromWorkspace } from '@/lib/agent-
 import { rotateClaudeBaseSession } from '@/lib/claude-code-sessions';
 import { logAuditEvent } from '@/lib/db';
 import { requireRole } from '@/lib/auth';
-import { requireAgentSelfAccess } from '@/lib/enforcement/workspace-scope';
+import { requireAgentNameAccess } from '@/lib/enforcement/workspace-scope';
+import { denyAgentIdentityChange } from '@/lib/enforcement/agent-sessions'
 import { mutationLimiter } from '@/lib/rate-limit';
 import { logger } from '@/lib/logger';
 import { validateBody, createAgentSchema } from '@/lib/validation';
@@ -432,8 +433,10 @@ export async function PUT(request: NextRequest) {
       if (typeof name !== 'string') {
         return NextResponse.json({ error: 'Agent name must be a string' }, { status: 400 });
       }
-      const selfDeny = requireAgentSelfAccess(auth.user, name);
+      const selfDeny = requireAgentNameAccess(auth.user, name);
       if (selfDeny) return selfDeny;
+      const identityDeny = denyAgentIdentityChange(auth.user, body);
+      if (identityDeny) return identityDeny;
       
       const agent = db
         .prepare('SELECT * FROM agents WHERE name = ? AND workspace_id = ?')

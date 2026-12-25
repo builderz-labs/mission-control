@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getDatabase, db_helpers } from '@/lib/db'
 import { eventBus } from '@/lib/event-bus'
 import { requireRole } from '@/lib/auth'
+import { requireAgentTaskAccess } from '@/lib/enforcement/workspace-scope'
 import { mutationLimiter } from '@/lib/rate-limit'
 import { logger } from '@/lib/logger'
 import { createRef, getRef, fetchPullRequests, createPullRequest } from '@/lib/github'
@@ -45,6 +46,8 @@ export async function GET(
     if (!task) {
       return NextResponse.json({ error: 'Task not found' }, { status: 404 })
     }
+    const taskDeny = requireAgentTaskAccess(auth.user, task.assigned_to ?? null)
+    if (taskDeny) return taskDeny
 
     const result: Record<string, unknown> = {
       branch: task.github_branch || null,
@@ -115,6 +118,8 @@ export async function POST(
     if (!task) {
       return NextResponse.json({ error: 'Task not found' }, { status: 404 })
     }
+    const taskDeny = requireAgentTaskAccess(auth.user, task.assigned_to ?? null)
+    if (taskDeny) return taskDeny
 
     if (!task.github_repo) {
       return NextResponse.json(

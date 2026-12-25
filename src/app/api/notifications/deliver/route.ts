@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getDatabase, Notification, db_helpers } from '@/lib/db';
 import { runOpenClaw } from '@/lib/command';
 import { requireRole } from '@/lib/auth';
+import { denyConfinedAgent } from '@/lib/enforcement/workspace-scope';
 import { logger } from '@/lib/logger';
 
 /**
@@ -13,6 +14,8 @@ import { logger } from '@/lib/logger';
 export async function POST(request: NextRequest) {
   const auth = requireRole(request, 'operator');
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status });
+  const agentDeny = denyConfinedAgent(auth.user, 'deliver notifications');
+  if (agentDeny) return agentDeny;
 
   try {
     const db = getDatabase();
@@ -196,6 +199,8 @@ export async function POST(request: NextRequest) {
 export async function GET(request: NextRequest) {
   const auth = requireRole(request, 'viewer')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const agentDeny = denyConfinedAgent(auth.user, 'deliver notifications')
+  if (agentDeny) return agentDeny
 
   try {
     const db = getDatabase();

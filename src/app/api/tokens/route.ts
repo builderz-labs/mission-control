@@ -5,6 +5,8 @@ import { dirname } from 'path'
 import { z } from 'zod'
 import { config, ensureDirExists } from '@/lib/config'
 import { requireRole } from '@/lib/auth'
+import { agentLabelAccess } from '@/lib/enforcement/agent-sessions'
+import { isConfinedAgent, requireAgentTaskAccess } from '@/lib/enforcement/workspace-scope'
 import { getAllGatewaySessions } from '@/lib/sessions'
 import { logger } from '@/lib/logger'
 import { getDatabase } from '@/lib/db'
@@ -345,8 +347,10 @@ export async function GET(request: NextRequest) {
     if (!isolation) {
       return NextResponse.json({ error: 'Workspace isolation context is unavailable' }, { status: 403 })
     }
+    const ownsUsage = agentLabelAccess(auth.user)
     const tokenData = await loadTokenData(workspaceId, isolation === 'shared')
     const filteredData = filterByTimeframe(tokenData, timeframe)
+      .filter((record) => ownsUsage(record.agentName || extractAgentName(record.sessionId)))
 
     if (action === 'list') {
       return NextResponse.json({
@@ -601,7 +605,13 @@ export async function POST(request: NextRequest) {
     if (!parsedBody.success) {
       return NextResponse.json({ error: 'Invalid token usage record' }, { status: 400 })
     }
-    const { model, sessionId, inputTokens, outputTokens, operation, duration, taskId } = parsedBody.data
+    const { model, inputTokens, outputTokens, operation, duration, taskId } = parsedBody.data
+    // Usage is attributed by the session id prefix, so an agent key may only
+    // report under its own prefix.
+    const reportedSession = parsedBody.data.sessionId
+    const sessionId = isConfinedAgent(auth.user) && !agentLabelAccess(auth.user)(extractAgentName(reportedSession))
+      ? `${auth.user.agent_name}:${reportedSession}`
+      : reportedSession
 
     const totalTokens = inputTokens + outputTokens
     const providerSubscriptions = getProviderSubscriptionFlags()
@@ -615,9 +625,9 @@ export async function POST(request: NextRequest) {
     if (parsedTaskId) {
       const db = getDatabase()
       const taskRow = db.prepare(
-        'SELECT id FROM tasks WHERE id = ? AND workspace_id = ?'
-      ).get(parsedTaskId, workspaceId) as { id?: number } | undefined
-      if (taskRow?.id) validatedTaskId = taskRow.id
+        'SELECT id, assigned_to FROM tasks WHERE id = ? AND workspace_id = ?'
+      ).get(parsedTaskId, workspaceId) as { id?: number; assigned_to?: string | null } | undefined
+      if (taskRow?.id && !requireAgentTaskAccess(auth.user, taskRow.assigned_to ?? null)) validatedTaskId = taskRow.id
     }
 
     const record: TokenUsageRecord = {

@@ -9,6 +9,7 @@ import { type IncomingMessage } from 'http'
 import { WebSocketServer, WebSocket } from 'ws'
 import { createPtySession, getPtySession } from './pty-manager'
 import { requireRole } from '@/lib/auth'
+import { denyConfinedAgent } from '@/lib/enforcement/workspace-scope'
 import { logger } from './logger'
 import { denyUnscopedResourceForStrictWorkspace } from './workspace-isolation'
 
@@ -211,6 +212,12 @@ export function handlePtyUpgrade(req: IncomingMessage, socket: any, head: Buffer
     const message = auth.error || 'Authentication required'
     log.warn({ reason: message, status, minRole }, 'Rejected PTY upgrade: auth failed')
     writeWsHttpError(socket, status, message)
+    return true
+  }
+
+  if (denyConfinedAgent(auth.user, 'attach to terminals')) {
+    log.warn({ status: 403, minRole }, 'Rejected PTY upgrade: agent key')
+    writeWsHttpError(socket, 403, 'Access denied: agent keys may not attach to terminals.')
     return true
   }
 

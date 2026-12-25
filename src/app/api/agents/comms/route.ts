@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { getDatabase, Message } from "@/lib/db"
 import { requireRole } from '@/lib/auth'
-import { requireAgentSelfAccess } from '@/lib/enforcement/workspace-scope'
+import { requireAgentNameAccess } from '@/lib/enforcement/workspace-scope'
 import { logger } from '@/lib/logger'
 
 /**
@@ -22,7 +22,7 @@ export async function GET(request: NextRequest) {
     const since = searchParams.get("since")
     const requestedAgent = searchParams.get("agent")
     if (requestedAgent) {
-      const selfDeny = requireAgentSelfAccess(auth.user, requestedAgent)
+      const selfDeny = requireAgentNameAccess(auth.user, requestedAgent)
       if (selfDeny) return selfDeny
     }
     const scopedAgentName = auth.user.agent_name && auth.user.role !== 'admin' ? auth.user.agent_name : null

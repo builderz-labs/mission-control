@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDatabase, Activity } from '@/lib/db';
 import { requireRole } from '@/lib/auth';
+import { isConfinedAgent } from '@/lib/enforcement/workspace-scope';
 import { logger } from '@/lib/logger';
 
 /**
@@ -13,15 +14,16 @@ export async function GET(request: NextRequest) {
 
   try {
     const { searchParams, pathname } = new URL(request.url);
+    const confinedTo = isConfinedAgent(auth.user) ? auth.user.agent_name : null;
     const workspaceId = auth.user.workspace_id ?? 1;
     
     // Route to stats endpoint if requested
     if (pathname.endsWith('/stats') || searchParams.has('stats')) {
-      return handleStatsRequest(request, workspaceId);
+      return handleStatsRequest(request, workspaceId, confinedTo);
     }
     
     // Default activities endpoint
-    return handleActivitiesRequest(request, workspaceId);
+    return handleActivitiesRequest(request, workspaceId, confinedTo);
   } catch (error) {
     logger.error({ err: error }, 'GET /api/activities error');
     return NextResponse.json({ error: 'Failed to process request' }, { status: 500 });
@@ -31,14 +33,14 @@ export async function GET(request: NextRequest) {
 /**
  * Handle regular activities request
  */
-async function handleActivitiesRequest(request: NextRequest, workspaceId: number) {
+async function handleActivitiesRequest(request: NextRequest, workspaceId: number, confinedTo: string | null) {
   try {
     const db = getDatabase();
     const { searchParams } = new URL(request.url);
     
     // Parse query parameters
     const type = searchParams.get('type');
-    const actor = searchParams.get('actor');
+    const actor = confinedTo ?? searchParams.get('actor');
     const entity_type = searchParams.get('entity_type');
     const limit = Math.min(parseInt(searchParams.get('limit') || '50'), 500);
     const offset = parseInt(searchParams.get('offset') || '0');
@@ -179,7 +181,7 @@ async function handleActivitiesRequest(request: NextRequest, workspaceId: number
 /**
  * Handle stats request
  */
-async function handleStatsRequest(request: NextRequest, workspaceId: number) {
+async function handleStatsRequest(request: NextRequest, workspaceId: number, confinedTo: string | null) {
   try {
     const db = getDatabase();
     const { searchParams } = new URL(request.url);
@@ -187,6 +189,8 @@ async function handleStatsRequest(request: NextRequest, workspaceId: number) {
     // Parse timeframe parameter (defaults to 24 hours)
     const hours = parseInt(searchParams.get('hours') || '24');
     const since = Math.floor(Date.now() / 1000) - (hours * 3600);
+    const actorSql = confinedTo ? ' AND actor = ?' : '';
+    const actorParams = confinedTo ? [confinedTo] : [];
     
     // Get activity counts by type
     const activityStats = db.prepare(`
@@ -194,10 +198,10 @@ async function handleStatsRequest(request: NextRequest, workspaceId: number) {
         type,
         COUNT(*) as count
       FROM activities 
-      WHERE created_at > ? AND workspace_id = ?
+      WHERE created_at > ? AND workspace_id = ?${actorSql}
       GROUP BY type
       ORDER BY count DESC
-    `).all(since, workspaceId) as { type: string; count: number }[];
+    `).all(since, workspaceId, ...actorParams) as { type: string; count: number }[];
     
     // Get most active actors
     const activeActors = db.prepare(`
@@ -205,11 +209,11 @@ async function handleStatsRequest(request: NextRequest, workspaceId: number) {
         actor,
         COUNT(*) as activity_count
       FROM activities 
-      WHERE created_at > ? AND workspace_id = ?
+      WHERE created_at > ? AND workspace_id = ?${actorSql}
       GROUP BY actor
       ORDER BY activity_count DESC
       LIMIT 10
-    `).all(since, workspaceId) as { actor: string; activity_count: number }[];
+    `).all(since, workspaceId, ...actorParams) as { actor: string; activity_count: number }[];
     
     // Get activity timeline (hourly buckets)
     const timeline = db.prepare(`
@@ -217,10 +221,10 @@ async function handleStatsRequest(request: NextRequest, workspaceId: number) {
         (created_at / 3600) * 3600 as hour_bucket,
         COUNT(*) as count
       FROM activities 
-      WHERE created_at > ? AND workspace_id = ?
+      WHERE created_at > ? AND workspace_id = ?${actorSql}
       GROUP BY hour_bucket
       ORDER BY hour_bucket ASC
-    `).all(since, workspaceId) as { hour_bucket: number; count: number }[];
+    `).all(since, workspaceId, ...actorParams) as { hour_bucket: number; count: number }[];
     
     return NextResponse.json({
       timeframe: `${hours} hours`,

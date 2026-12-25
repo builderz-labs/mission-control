@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getDatabase, Task, db_helpers } from '@/lib/db';
 import { eventBus } from '@/lib/event-bus';
 import { requireRole } from '@/lib/auth';
+import { denyDispatchMetadataChange } from '@/lib/enforcement/dispatch-metadata';
 import { mutationLimiter } from '@/lib/rate-limit';
 import { logger } from '@/lib/logger';
 import { validateBody, createTaskSchema, bulkUpdateTaskStatusSchema } from '@/lib/validation';
@@ -11,7 +12,7 @@ import { reconcileDeferredTaskCompletions } from '@/lib/task-dispatch';
 import { pushTaskToGitHub, syncTaskOutbound } from '@/lib/github-sync-engine';
 import { pushTaskToGnap } from '@/lib/gnap-sync';
 import { config } from '@/lib/config';
-import { requireWorkspaceId } from '@/lib/enforcement/workspace-scope';
+import { isConfinedAgent, requireAgentTaskAccess, requireWorkspaceId } from '@/lib/enforcement/workspace-scope';
 
 function formatTicketRef(prefix?: string | null, num?: number | null): string | undefined {
   if (!prefix || typeof num !== 'number' || !Number.isFinite(num) || num <= 0) return undefined
@@ -186,6 +187,12 @@ export async function POST(request: NextRequest) {
     const validated = await validateBody(request, createTaskSchema);
     if ('error' in validated) return validated.error;
     const body = validated.data;
+
+    const metadataDeny = denyDispatchMetadataChange(auth.user, body.metadata)
+    if (metadataDeny) return metadataDeny
+    if (body.status === 'done' && isConfinedAgent(auth.user)) {
+      return NextResponse.json({ error: 'Aegis approval is required to move task to done.' }, { status: 403 })
+    }
 
     const user = auth.user
     const actor = user.display_name || user.username || 'system'
@@ -397,6 +404,16 @@ export async function PUT(request: NextRequest) {
     const actor = auth.user.username
     // Only tasks that exist in this workspace are updated, counted and broadcast.
     const updatedTasks: typeof tasks = []
+
+    if (isConfinedAgent(auth.user)) {
+      const ownerStmt = db.prepare('SELECT assigned_to FROM tasks WHERE id = ? AND workspace_id = ?')
+      for (const task of tasks) {
+        const row = ownerStmt.get(task.id, workspaceId) as { assigned_to: string | null } | undefined
+        if (!row) continue
+        const taskDeny = requireAgentTaskAccess(auth.user, row.assigned_to)
+        if (taskDeny) return taskDeny
+      }
+    }
 
     const transaction = db.transaction((tasksToUpdate: any[]) => {
       for (const task of tasksToUpdate) {

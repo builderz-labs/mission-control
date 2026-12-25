@@ -9,6 +9,7 @@ import { runOpenClaw } from '@/lib/command'
 import { config as appConfig } from '@/lib/config'
 import { checkAgentConfigWorkspace } from '@/lib/agent-workspace'
 import { requireAgentSelfAccess } from '@/lib/enforcement/workspace-scope'
+import { denyAgentIdentityChange } from '@/lib/enforcement/agent-sessions'
 
 /**
  * GET /api/agents/[id] - Get a single agent by ID or name
@@ -73,6 +74,8 @@ export async function PUT(
     if (selfDeny) return selfDeny
     const workspaceId = auth.user.workspace_id ?? 1;
     const body = await request.json()
+    const identityDeny = denyAgentIdentityChange(auth.user, body)
+    if (identityDeny) return identityDeny
     const { role, gateway_config, write_to_gateway } = body
 
     let agent

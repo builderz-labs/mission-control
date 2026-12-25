@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole } from '@/lib/auth'
+import { gatewaySessionAccess } from '@/lib/enforcement/agent-sessions'
 import { denyUnscopedResourceForStrictWorkspace } from '@/lib/workspace-isolation'
 import { config } from '@/lib/config'
 import { getAllGatewaySessions } from '@/lib/sessions'
@@ -37,7 +38,8 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ events: [], sessionCount: 0 })
   }
 
-  const sessions = getAllGatewaySessions()
+  const canAccess = gatewaySessionAccess(auth.user)
+  const sessions = getAllGatewaySessions().filter((s) => canAccess(s.key))
   const allEvents: AggregateEvent[] = []
 
   for (const session of sessions) {

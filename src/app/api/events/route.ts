@@ -1,5 +1,6 @@
 import { NextRequest , NextResponse } from 'next/server'
-import { eventBelongsToWorkspace, eventBus, ServerEvent } from '@/lib/event-bus'
+import { eventBus, ServerEvent } from '@/lib/event-bus'
+import { canReceiveEvent } from '@/lib/enforcement/event-scope'
 import { requireRole } from '@/lib/auth'
 
 export const dynamic = 'force-dynamic'
@@ -25,12 +26,9 @@ export async function GET(request: NextRequest) {
         encoder.encode(`data: ${JSON.stringify({ type: 'connected', data: null, timestamp: Date.now() })}\n\n`)
       )
 
-      // Forward workspace-scoped server events to this SSE client
-      const userWorkspaceId = auth.user.workspace_id ?? 1
+      // Forward only the events this client may see
       const handler = (event: ServerEvent) => {
-        // Fail closed: unattributed events are not safe to deliver to a
-        // workspace-scoped client.
-        if (!eventBelongsToWorkspace(event, userWorkspaceId)) return
+        if (!canReceiveEvent(auth.user, event)) return
         try {
           controller.enqueue(
             encoder.encode(`data: ${JSON.stringify(event)}\n\n`)
