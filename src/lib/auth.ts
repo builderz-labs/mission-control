@@ -2,13 +2,10 @@ import { createHash, randomBytes, timingSafeEqual } from 'crypto'
 import { getDatabase } from './db'
 import { hashPassword, verifyPassword, verifyPasswordWithRehashCheck } from './password'
 import { logSecurityEvent } from './security-events'
-import { extractClientIpFromTrusted } from './request'
 import { parseMcSessionCookieHeader } from './session-cookie'
 
-// Trusted IPs for proxy auth header (comma-separated)
-const PROXY_AUTH_TRUSTED_IPS = new Set(
-  (process.env.MC_PROXY_AUTH_TRUSTED_IPS || '').split(',').map(s => s.trim()).filter(Boolean)
-)
+// The proxy must overwrite this header with MC_PROXY_HEADER_SECRET.
+const PROXY_SECRET_HEADER = 'x-mission-control-proxy-secret'
 
 const GLOBAL_API_KEY_LOG_INTERVAL_MS = 10 * 60 * 1000
 const GLOBAL_API_KEY_LOG_MAX_KEYS = 1000
@@ -39,7 +36,7 @@ function warnProxyAuthMisconfigOnce(): void {
       severity: 'critical',
       source: 'auth',
       detail: JSON.stringify({
-        reason: 'MC_PROXY_AUTH_HEADER is set but MC_PROXY_AUTH_TRUSTED_IPS is empty — proxy auth disabled',
+        reason: 'MC_PROXY_AUTH_HEADER is set but MC_PROXY_HEADER_SECRET is empty — proxy auth disabled',
       }),
       workspace_id: 1,
       tenant_id: 1,
@@ -457,20 +454,20 @@ export function getUserFromRequest(request: Request): User | null {
   // When the gateway has already authenticated the user and injects their username
   // as a trusted header (e.g. X-Auth-Username from Envoy OIDC claimToHeaders),
   // skip the local login form entirely.
-  // Requires MC_PROXY_AUTH_TRUSTED_IPS — without it, proxy auth is disabled
-  // and a critical security event is logged on the first request.
+  // The request must prove it came through the proxy by carrying
+  // MC_PROXY_HEADER_SECRET. Client IPs cannot prove that: route handlers only
+  // see X-Forwarded-For / X-Real-IP, which any direct caller can set. Without a
+  // secret, proxy auth is disabled and a critical security event is logged.
   const proxyAuthHeader = (process.env.MC_PROXY_AUTH_HEADER || '').trim()
   if (proxyAuthHeader) {
-    if (PROXY_AUTH_TRUSTED_IPS.size === 0) {
+    const proxySecret = (process.env.MC_PROXY_HEADER_SECRET || '').trim()
+    if (!proxySecret) {
       warnProxyAuthMisconfigOnce()
-    } else {
-      const clientIp = extractClientIpFromTrusted(request, PROXY_AUTH_TRUSTED_IPS, '')
-      if (clientIp && PROXY_AUTH_TRUSTED_IPS.has(clientIp)) {
-        const proxyUsername = (request.headers.get(proxyAuthHeader) || '').trim()
-        if (proxyUsername) {
-          const user = resolveOrProvisionProxyUser(proxyUsername)
-          if (user) return { ...user, agent_name: agentName }
-        }
+    } else if (safeCompare(request.headers.get(PROXY_SECRET_HEADER) || '', proxySecret)) {
+      const proxyUsername = (request.headers.get(proxyAuthHeader) || '').trim()
+      if (proxyUsername) {
+        const user = resolveOrProvisionProxyUser(proxyUsername)
+        if (user) return { ...user, agent_name: agentName }
       }
     }
   }

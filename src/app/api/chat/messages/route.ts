@@ -4,6 +4,7 @@ import { runOpenClaw } from '@/lib/command'
 import { getAllGatewaySessions } from '@/lib/sessions'
 import { eventBus } from '@/lib/event-bus'
 import { requireRole } from '@/lib/auth'
+import { isConfinedAgent } from '@/lib/enforcement/workspace-scope'
 import { logger } from '@/lib/logger'
 import { scanForInjection, sanitizeForPrompt } from '@/lib/injection-guard'
 import { callOpenClawGateway } from '@/lib/openclaw-gateway'
@@ -259,9 +260,15 @@ export async function GET(request: NextRequest) {
     const limit = Math.min(parseInt(searchParams.get('limit') || '50'), 200)
     const offset = parseInt(searchParams.get('offset') || '0')
     const since = searchParams.get('since')
+    const confinedTo = isConfinedAgent(auth.user) ? auth.user.agent_name : null
 
     let query = 'SELECT * FROM messages WHERE workspace_id = ?'
     const params: any[] = [workspaceId]
+
+    if (confinedTo) {
+      query += ' AND (from_agent = ? OR to_agent = ?)'
+      params.push(confinedTo, confinedTo)
+    }
 
     if (conversation_id) {
       query += ' AND conversation_id = ?'
@@ -296,6 +303,10 @@ export async function GET(request: NextRequest) {
     // Get total count for pagination
     let countQuery = 'SELECT COUNT(*) as total FROM messages WHERE workspace_id = ?'
     const countParams: any[] = [workspaceId]
+    if (confinedTo) {
+      countQuery += ' AND (from_agent = ? OR to_agent = ?)'
+      countParams.push(confinedTo, confinedTo)
+    }
     if (conversation_id) {
       countQuery += ' AND conversation_id = ?'
       countParams.push(conversation_id)
@@ -340,11 +351,13 @@ export async function POST(request: NextRequest) {
     const strictWorkspace = isolation === 'strict'
     const body = await request.json()
 
+    // An agent key always speaks as its own agent and cannot pick the session.
+    const confinedTo = isConfinedAgent(auth.user) ? auth.user.agent_name : null
     const requestedFrom = typeof body.from === 'string' ? body.from.trim() : ''
-    const isCoordinatorOverride = requestedFrom.toLowerCase() === COORDINATOR_AGENT.toLowerCase()
-    const from = isCoordinatorOverride
+    const isCoordinatorOverride = !confinedTo && requestedFrom.toLowerCase() === COORDINATOR_AGENT.toLowerCase()
+    const from = confinedTo ?? (isCoordinatorOverride
       ? COORDINATOR_AGENT
-      : (auth.user.display_name || auth.user.username || 'system')
+      : (auth.user.display_name || auth.user.username || 'system'))
     const to = body.to ? (body.to as string).trim() : null
     const content = (body.content || '').trim()
     const message_type = body.message_type || 'text'
@@ -423,7 +436,7 @@ export async function POST(request: NextRequest) {
           .prepare('SELECT * FROM agents WHERE lower(name) = lower(?) AND workspace_id = ?')
           .get(to, workspaceId) as any
 
-        const explicitSessionKey = !strictWorkspace && typeof body.sessionKey === 'string' && body.sessionKey
+        const explicitSessionKey = !strictWorkspace && !confinedTo && typeof body.sessionKey === 'string' && body.sessionKey
           ? body.sessionKey
           : null
         const sessions = strictWorkspace ? [] : getAllGatewaySessions()
@@ -733,19 +746,21 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // The recipient's session key is a control handle, not something to share.
+    const forward = forwardInfo && confinedTo ? { ...forwardInfo, session: undefined } : forwardInfo
     const created = db.prepare('SELECT * FROM messages WHERE id = ? AND workspace_id = ?').get(messageId, workspaceId) as Message
     const parsedMessage = {
       ...created,
       metadata: {
         ...(safeParseMetadata(created.metadata) || {}),
-        forwardInfo: forwardInfo || undefined,
+        forwardInfo: forward || undefined,
       },
     }
 
     // Broadcast to SSE clients
     eventBus.broadcast('chat.message', { ...parsedMessage, workspace_id: workspaceId })
 
-    return NextResponse.json({ message: parsedMessage, forward: forwardInfo }, { status: 201 })
+    return NextResponse.json({ message: parsedMessage, forward }, { status: 201 })
   } catch (error) {
     logger.error({ err: error }, 'POST /api/chat/messages error')
     return NextResponse.json({ error: 'Failed to send message' }, { status: 500 })

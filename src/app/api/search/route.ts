@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole } from '@/lib/auth'
+import { isConfinedAgent } from '@/lib/enforcement/workspace-scope'
 import { getDatabase } from '@/lib/db'
 import { heavyLimiter } from '@/lib/rate-limit'
 
@@ -37,15 +38,16 @@ export async function GET(request: NextRequest) {
   const workspaceId = auth.user.workspace_id ?? 1
   const likeQ = `%${query}%`
   const results: SearchResult[] = []
+  const self = isConfinedAgent(auth.user) ? auth.user.agent_name : null
 
   // Search tasks
   if (!typeFilter || typeFilter === 'task') {
     try {
       const tasks = db.prepare(`
         SELECT id, title, description, status, assigned_to, created_at
-        FROM tasks WHERE workspace_id = ? AND (title LIKE ? OR description LIKE ? OR assigned_to LIKE ?)
+        FROM tasks WHERE workspace_id = ? AND (title LIKE ? OR description LIKE ? OR assigned_to LIKE ?)${self ? ' AND assigned_to = ?' : ''}
         ORDER BY created_at DESC LIMIT ?
-      `).all(workspaceId, likeQ, likeQ, likeQ, limit) as any[]
+      `).all(workspaceId, likeQ, likeQ, likeQ, ...(self ? [self] : []), limit) as any[]
       for (const t of tasks) {
         results.push({
           type: 'task',
@@ -65,9 +67,9 @@ export async function GET(request: NextRequest) {
     try {
       const agents = db.prepare(`
         SELECT id, name, role, status, last_activity, created_at
-        FROM agents WHERE workspace_id = ? AND (name LIKE ? OR role LIKE ? OR last_activity LIKE ?)
+        FROM agents WHERE workspace_id = ? AND (name LIKE ? OR role LIKE ? OR last_activity LIKE ?)${self ? ' AND name = ?' : ''}
         ORDER BY created_at DESC LIMIT ?
-      `).all(workspaceId, likeQ, likeQ, likeQ, limit) as any[]
+      `).all(workspaceId, likeQ, likeQ, likeQ, ...(self ? [self] : []), limit) as any[]
       for (const a of agents) {
         results.push({
           type: 'agent',
@@ -87,9 +89,9 @@ export async function GET(request: NextRequest) {
     try {
       const activities = db.prepare(`
         SELECT id, type, actor, description, created_at
-        FROM activities WHERE workspace_id = ? AND (description LIKE ? OR actor LIKE ?)
+        FROM activities WHERE workspace_id = ? AND (description LIKE ? OR actor LIKE ?)${self ? ' AND actor = ?' : ''}
         ORDER BY created_at DESC LIMIT ?
-      `).all(workspaceId, likeQ, likeQ, limit) as any[]
+      `).all(workspaceId, likeQ, likeQ, ...(self ? [self] : []), limit) as any[]
       for (const a of activities) {
         results.push({
           type: 'activity',
@@ -131,9 +133,9 @@ export async function GET(request: NextRequest) {
     try {
       const messages = db.prepare(`
         SELECT id, from_agent, to_agent, content, conversation_id, created_at
-        FROM messages WHERE workspace_id = ? AND (content LIKE ? OR from_agent LIKE ?)
+        FROM messages WHERE workspace_id = ? AND (content LIKE ? OR from_agent LIKE ?)${self ? ' AND (from_agent = ? OR to_agent = ?)' : ''}
         ORDER BY created_at DESC LIMIT ?
-      `).all(workspaceId, likeQ, likeQ, limit) as any[]
+      `).all(workspaceId, likeQ, likeQ, ...(self ? [self, self] : []), limit) as any[]
       for (const m of messages) {
         results.push({
           type: 'message',
@@ -148,8 +150,8 @@ export async function GET(request: NextRequest) {
     } catch { /* table might not exist */ }
   }
 
-  // Search webhooks
-  if (!typeFilter || typeFilter === 'webhook') {
+  // Search webhooks (admin-only like /api/webhooks: URLs often embed a secret)
+  if ((!typeFilter || typeFilter === 'webhook') && auth.user.role === 'admin') {
     try {
       const webhooks = db.prepare(`
         SELECT id, name, url, events, created_at

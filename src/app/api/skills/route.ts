@@ -5,6 +5,8 @@ import { constants } from 'node:fs'
 import { join, relative } from 'node:path'
 import { homedir } from 'node:os'
 import { requireRole } from '@/lib/auth'
+import { denyConfinedAgent } from '@/lib/enforcement/workspace-scope'
+import { denyUnscopedResourceForStrictWorkspace } from '@/lib/workspace-isolation'
 import { resolveWithin } from '@/lib/paths'
 import { checkSkillSecurity } from '@/lib/skill-registry'
 import { logAuditEvent } from '@/lib/db'
@@ -287,6 +289,8 @@ function getSkillsFromDB(): SkillSummary[] | null {
 export async function GET(request: NextRequest) {
   const auth = requireRole(request, 'viewer')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const isolationDeny = denyUnscopedResourceForStrictWorkspace(auth.user, 'host_administration', new URL(request.url).pathname)
+  if (isolationDeny) return isolationDeny
 
   const roots = getSkillRoots()
   const { searchParams } = new URL(request.url)
@@ -407,6 +411,10 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const auth = requireRole(request, 'operator')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const agentDeny = denyConfinedAgent(auth.user, 'change host skills')
+  if (agentDeny) return agentDeny
+  const isolationDeny = denyUnscopedResourceForStrictWorkspace(auth.user, 'host_administration', new URL(request.url).pathname)
+  if (isolationDeny) return isolationDeny
 
   const limitKey = `${auth.user.tenant_id ?? 1}:${auth.user.workspace_id ?? 1}:${auth.user.id}`
   const limited = skillMutationLimiter(limitKey)
@@ -444,6 +452,10 @@ export async function POST(request: NextRequest) {
 export async function PUT(request: NextRequest) {
   const auth = requireRole(request, 'operator')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const agentDeny = denyConfinedAgent(auth.user, 'change host skills')
+  if (agentDeny) return agentDeny
+  const isolationDeny = denyUnscopedResourceForStrictWorkspace(auth.user, 'host_administration', new URL(request.url).pathname)
+  if (isolationDeny) return isolationDeny
 
   const limitKey = `${auth.user.tenant_id ?? 1}:${auth.user.workspace_id ?? 1}:${auth.user.id}`
   const limited = skillMutationLimiter(limitKey)
@@ -480,6 +492,10 @@ export async function PUT(request: NextRequest) {
 export async function DELETE(request: NextRequest) {
   const auth = requireRole(request, 'operator')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const agentDeny = denyConfinedAgent(auth.user, 'change host skills')
+  if (agentDeny) return agentDeny
+  const isolationDeny = denyUnscopedResourceForStrictWorkspace(auth.user, 'host_administration', new URL(request.url).pathname)
+  if (isolationDeny) return isolationDeny
 
   const limitKey = `${auth.user.tenant_id ?? 1}:${auth.user.workspace_id ?? 1}:${auth.user.id}`
   const limited = skillMutationLimiter(limitKey)

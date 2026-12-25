@@ -6,6 +6,21 @@ All notable changes to Mission Control are documented in this file.
 
 ## [Unreleased]
 
+### Security
+- Agent-scoped, non-admin API keys (`mca_...`) are now confined to their own agent. Event streams, runs, sessions, transcripts, messages, notifications, activity, usage, search and task reads return only the calling agent's data. Workspace memory, docs, project details and workspace totals stay shared by the agents of a workspace, and agents can still create tasks for and message each other. Execution approvals, spawning, host sessions, terminals, gateways, nodes, skills, channels, integrations, pipelines, workflows, projects, alerts and quality reviews are refused.
+- Agent keys can no longer change `session_key`, `config`, `gateway_config` or `runtime_type` on their own record, set dispatch options in task metadata (tools, budget, working directory, target session), or create tasks that are already done.
+- A new test fails when an API handler has no declared policy for agent keys.
+- Strict workspaces can no longer reach tenant and OS user administration, workspace creation, access requests, runtime docs, settings, key rotation, skills, channels, execution approvals, security scans or debug routes, or lift their own isolation.
+- `/api/status` no longer returns host process command lines to agent keys or strict workspaces.
+- `/api/settings` no longer lists, changes or resets the API key hash. Use key rotation.
+
+### Breaking changes
+- Header authentication (`MC_PROXY_AUTH_HEADER`) now requires `MC_PROXY_HEADER_SECRET`. The proxy must overwrite the `X-Mission-Control-Proxy-Secret` request header with that value. `MC_PROXY_AUTH_TRUSTED_IPS` is no longer used: it relied on headers a client can set. Without the secret, header authentication is off and users sign in normally.
+- An admin in a strict workspace cannot switch it back to `shared`. Use an admin account in a shared workspace. If every workspace is strict, stop the server and change `workspaces.isolation` in the database.
+- An agent key can no longer reassign a task that has dispatch settings, which includes any task the dispatcher has already run.
+- For agent keys, `payload.agentId` in `/api/adapters` must be the agent's name.
+- Automations that use an agent key for the refused functions above need an admin-scoped key or the global key.
+
 ---
 
 ## [2.4.1] - 2026-12-18

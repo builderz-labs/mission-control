@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getDatabase, db_helpers } from '@/lib/db'
 import { requireRole } from '@/lib/auth'
+import { denyConfinedAgent } from '@/lib/enforcement/workspace-scope'
 import { eventBus } from '@/lib/event-bus'
 import { logger } from '@/lib/logger'
 import { denyUnscopedResourceForStrictWorkspace } from '@/lib/workspace-isolation'
@@ -39,6 +40,8 @@ interface PipelineRun {
 export async function GET(request: NextRequest) {
   const auth = requireRole(request, 'viewer')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const agentDeny = denyConfinedAgent(auth.user, 'read pipeline runs')
+  if (agentDeny) return agentDeny
 
   try {
     const db = getDatabase()
@@ -95,6 +98,8 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const auth = requireRole(request, 'operator')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const agentDeny = denyConfinedAgent(auth.user, 'run pipelines')
+  if (agentDeny) return agentDeny
 
   try {
     const db = getDatabase()

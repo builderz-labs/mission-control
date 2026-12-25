@@ -21,6 +21,10 @@ vi.mock('@/lib/db', () => ({
   logSecurityEvent: vi.fn(),
 }))
 
+vi.mock('@/lib/workspace-isolation', () => ({
+  denyUnscopedResourceForStrictWorkspace: vi.fn(() => null),
+}))
+
 vi.mock('@/lib/logger', () => ({
   logger: { error: loggerErrorMock, info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
 }))

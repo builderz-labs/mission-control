@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createHash } from 'node:crypto'
 import { requireRole } from '@/lib/auth'
+import { denyUnscopedResourceForStrictWorkspace } from '@/lib/workspace-isolation'
+import { denyConfinedAgent } from '@/lib/enforcement/workspace-scope'
 import { config } from '@/lib/config'
 import { logger } from '@/lib/logger'
 import { execApprovalLimiter } from '@/lib/rate-limit'
@@ -44,6 +46,10 @@ function computeHash(raw: string): string {
 export async function GET(request: NextRequest) {
   const auth = requireRole(request, 'operator')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const isolationDeny = denyUnscopedResourceForStrictWorkspace(auth.user, 'runtime_configuration', new URL(request.url).pathname)
+  if (isolationDeny) return isolationDeny
+  const agentDeny = denyConfinedAgent(auth.user, 'manage execution approvals')
+  if (agentDeny) return agentDeny
 
   const action = request.nextUrl.searchParams.get('action')
 
@@ -113,6 +119,10 @@ async function getAllowlist(): Promise<NextResponse> {
 export async function PUT(request: NextRequest) {
   const auth = requireRole(request, 'operator')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const isolationDeny = denyUnscopedResourceForStrictWorkspace(auth.user, 'runtime_configuration', new URL(request.url).pathname)
+  if (isolationDeny) return isolationDeny
+  const agentDeny = denyConfinedAgent(auth.user, 'manage execution approvals')
+  if (agentDeny) return agentDeny
 
   const rateCheck = execApprovalLimiter(`${auth.user.workspace_id}:${auth.user.id}`)
   if (rateCheck) return rateCheck
@@ -185,6 +195,10 @@ export async function PUT(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const auth = requireRole(request, 'operator')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const isolationDeny = denyUnscopedResourceForStrictWorkspace(auth.user, 'runtime_configuration', new URL(request.url).pathname)
+  if (isolationDeny) return isolationDeny
+  const agentDeny = denyConfinedAgent(auth.user, 'manage execution approvals')
+  if (agentDeny) return agentDeny
 
   const rateCheck = execApprovalLimiter(`${auth.user.workspace_id}:${auth.user.id}`)
   if (rateCheck) return rateCheck

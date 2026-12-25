@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getDatabase, Task, db_helpers } from '@/lib/db'
 import { eventBus } from '@/lib/event-bus'
 import { requireRole } from '@/lib/auth'
+import { denyConfinedAgent } from '@/lib/enforcement/workspace-scope'
 import { mutationLimiter } from '@/lib/rate-limit'
 import { logger } from '@/lib/logger'
 import { validateBody, githubSyncSchema } from '@/lib/validation'
@@ -23,6 +24,8 @@ import { initializeLabels, pullFromGitHub } from '@/lib/github-sync-engine'
 export async function GET(request: NextRequest) {
   const auth = requireRole(request, 'operator')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const agentDeny = denyConfinedAgent(auth.user, 'use the GitHub integration')
+  if (agentDeny) return agentDeny
 
   try {
     const { searchParams } = new URL(request.url)
@@ -64,6 +67,8 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const auth = requireRole(request, 'operator')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const agentDeny = denyConfinedAgent(auth.user, 'use the GitHub integration')
+  if (agentDeny) return agentDeny
 
   const rateCheck = mutationLimiter(request)
   if (rateCheck) return rateCheck

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole } from '@/lib/auth'
-import { requireAgentSelfAccess } from '@/lib/enforcement/workspace-scope'
+import { isConfinedAgent, requireAgentSelfAccess } from '@/lib/enforcement/workspace-scope'
 import { createRun, listRuns } from '@/lib/runs'
 import { logger } from '@/lib/logger'
 
@@ -21,7 +21,7 @@ export async function GET(request: NextRequest) {
       const selfDeny = requireAgentSelfAccess(auth.user, requestedAgentId)
       if (selfDeny) return selfDeny
     }
-    const scopedAgentId = auth.user.agent_name && auth.user.role !== 'admin' ? auth.user.agent_name : undefined
+    const scopedAgentId = isConfinedAgent(auth.user) ? auth.user.agent_name : undefined
 
     const result = listRuns({
       workspaceId,
@@ -62,6 +62,7 @@ export async function POST(request: NextRequest) {
     }
     const selfDeny = requireAgentSelfAccess(auth.user, String(body.agent_id))
     if (selfDeny) return selfDeny
+    if (isConfinedAgent(auth.user)) body.agent_name = auth.user.agent_name
 
     if (!body.cost) body.cost = { input_tokens: 0, output_tokens: 0 }
     if (!body.provenance) body.provenance = {}

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getDatabase, db_helpers } from '@/lib/db'
 import { requireRole } from '@/lib/auth'
+import { requireAgentTaskAccess, isConfinedAgent, denyConfinedAgent } from '@/lib/enforcement/workspace-scope'
 import { validateBody, qualityReviewSchema } from '@/lib/validation'
 import { mutationLimiter } from '@/lib/rate-limit'
 import { logger } from '@/lib/logger'
@@ -28,11 +29,14 @@ export async function GET(request: NextRequest) {
       }
 
       const placeholders = ids.map(() => '?').join(',')
+      const ownOnly = isConfinedAgent(auth.user) ? [auth.user.agent_name] : []
       const rows = db.prepare(`
         SELECT * FROM quality_reviews
-        WHERE task_id IN (${placeholders}) AND workspace_id = ?
+        WHERE task_id IN (${placeholders}) AND workspace_id = ?${ownOnly.length
+          ? ' AND task_id IN (SELECT id FROM tasks WHERE assigned_to = ?)'
+          : ''}
         ORDER BY task_id ASC, created_at DESC
-      `).all(...ids, workspaceId) as Array<{ task_id: number; reviewer?: string; status?: string; created_at?: number }>
+      `).all(...ids, workspaceId, ...ownOnly) as Array<{ task_id: number; reviewer?: string; status?: string; created_at?: number }>
 
       const byTask: Record<number, { status?: string; reviewer?: string; created_at?: number } | null> = {}
       for (const id of ids) {
@@ -52,6 +56,12 @@ export async function GET(request: NextRequest) {
     if (isNaN(taskId)) {
       return NextResponse.json({ error: 'taskId is required' }, { status: 400 })
     }
+    if (isConfinedAgent(auth.user)) {
+      const task = db.prepare('SELECT assigned_to FROM tasks WHERE id = ? AND workspace_id = ?')
+        .get(taskId, workspaceId) as { assigned_to?: string | null } | undefined
+      const taskDeny = requireAgentTaskAccess(auth.user, task?.assigned_to ?? null)
+      if (taskDeny) return taskDeny
+    }
 
     const reviews = db.prepare(`
       SELECT * FROM quality_reviews
@@ -70,6 +80,8 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const auth = requireRole(request, 'operator')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const agentDeny = denyConfinedAgent(auth.user, 'submit quality reviews')
+  if (agentDeny) return agentDeny
 
   const rateCheck = mutationLimiter(request)
   if (rateCheck) return rateCheck

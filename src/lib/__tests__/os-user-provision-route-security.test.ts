@@ -32,6 +32,10 @@ vi.mock('@/lib/logger', () => ({
   logger: { error: vi.fn(), info: vi.fn(), warn: vi.fn() },
 }))
 
+vi.mock('@/lib/workspace-isolation', () => ({
+  denyUnscopedResourceForStrictWorkspace: vi.fn(() => null),
+}))
+
 vi.mock('@/lib/runtime-install-security', () => ({
   resolvePinnedUserToolSpec: resolvePinnedUserToolSpecMock,
   runtimeInstallsEnabled: runtimeInstallsEnabledMock,

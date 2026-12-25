@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDatabase, Notification } from '@/lib/db';
 import { requireRole } from '@/lib/auth';
+import { requireAgentNameAccess, isConfinedAgent } from '@/lib/enforcement/workspace-scope';
 import { mutationLimiter } from '@/lib/rate-limit';
 import { validateBody, notificationActionSchema } from '@/lib/validation';
 import { logger } from '@/lib/logger';
@@ -28,6 +29,8 @@ export async function GET(request: NextRequest) {
     if (!recipient) {
       return NextResponse.json({ error: 'Recipient is required' }, { status: 400 });
     }
+    const selfDeny = requireAgentNameAccess(auth.user, recipient);
+    if (selfDeny) return selfDeny;
     
     // Build dynamic query
     let query = 'SELECT * FROM notifications WHERE recipient = ? AND workspace_id = ?';
@@ -154,6 +157,8 @@ export async function PUT(request: NextRequest) {
     const now = Math.floor(Date.now() / 1000);
     
     if (markAllRead && recipient) {
+      const selfDeny = requireAgentNameAccess(auth.user, recipient);
+      if (selfDeny) return selfDeny;
       // Mark all notifications as read for this recipient
       const stmt = db.prepare(`
         UPDATE notifications 
@@ -170,13 +175,14 @@ export async function PUT(request: NextRequest) {
     } else if (ids && Array.isArray(ids)) {
       // Mark specific notifications as read
       const placeholders = ids.map(() => '?').join(',');
+      const ownOnly = isConfinedAgent(auth.user) ? [auth.user.agent_name] : [];
       const stmt = db.prepare(`
         UPDATE notifications 
         SET read_at = ?
-        WHERE id IN (${placeholders}) AND read_at IS NULL AND workspace_id = ?
+        WHERE id IN (${placeholders}) AND read_at IS NULL AND workspace_id = ?${ownOnly.length ? ' AND recipient = ?' : ''}
       `);
       
-      const result = stmt.run(now, ...ids, workspaceId);
+      const result = stmt.run(now, ...ids, workspaceId, ...ownOnly);
       
       return NextResponse.json({ 
         success: true, 
@@ -266,6 +272,8 @@ export async function POST(request: NextRequest) {
     const result = await validateBody(request, notificationActionSchema);
     if ('error' in result) return result.error;
     const { agent, action } = result.data;
+    const selfDeny = requireAgentNameAccess(auth.user, agent);
+    if (selfDeny) return selfDeny;
 
     if (action === 'mark-delivered') {
       

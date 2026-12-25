@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server'
 import { requireRole } from '@/lib/auth'
 import { eventBus, type ServerEvent } from '@/lib/event-bus'
-import { logger } from '@/lib/logger'
+import { canReceiveEvent } from '@/lib/enforcement/event-scope'
 
 /**
  * GET /api/v1/runs/stream — SSE stream of run events.
@@ -22,6 +22,7 @@ export async function GET(request: NextRequest) {
     start(controller) {
       const send = (event: ServerEvent) => {
         if (!event.type.startsWith('run.')) return
+        if (!canReceiveEvent(auth.user, event)) return
         try {
           controller.enqueue(
             encoder.encode(`event: ${event.type}\ndata: ${JSON.stringify(event.data)}\n\n`),

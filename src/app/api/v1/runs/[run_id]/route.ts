@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole } from '@/lib/auth'
+import { requireAgentSelfAccess } from '@/lib/enforcement/workspace-scope'
 import { getRun, updateRun } from '@/lib/runs'
 import { logger } from '@/lib/logger'
 
@@ -17,8 +18,9 @@ export async function GET(
     const { run_id } = await params
     const workspaceId = auth.user.workspace_id ?? 1
     const run = getRun(run_id, workspaceId)
-
     if (!run) return NextResponse.json({ error: 'Run not found' }, { status: 404 })
+    const selfDeny = requireAgentSelfAccess(auth.user, run.agent_id)
+    if (selfDeny) return selfDeny
 
     return NextResponse.json(run, {
       headers: { 'X-Agent-Run-Protocol': '0.1.0' },
@@ -43,6 +45,11 @@ export async function PATCH(
     const { run_id } = await params
     const body = await request.json()
     const workspaceId = auth.user.workspace_id ?? 1
+
+    const run = getRun(run_id, workspaceId)
+    if (!run) return NextResponse.json({ error: 'Run not found' }, { status: 404 })
+    const selfDeny = requireAgentSelfAccess(auth.user, run.agent_id)
+    if (selfDeny) return selfDeny
 
     const updated = updateRun(run_id, body, workspaceId)
     if (!updated) return NextResponse.json({ error: 'Run not found' }, { status: 404 })

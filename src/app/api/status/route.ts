@@ -8,13 +8,14 @@ import { config } from '@/lib/config'
 import { getDatabase } from '@/lib/db'
 import { getAllGatewaySessions, getAgentLiveStatuses } from '@/lib/sessions'
 import { requireRole } from '@/lib/auth'
+import { isConfinedAgent } from '@/lib/enforcement/workspace-scope'
 import { MODEL_CATALOG } from '@/lib/models'
 import { logger } from '@/lib/logger'
 import { detectProviderSubscriptions, getPrimarySubscription } from '@/lib/provider-subscriptions'
 import { APP_VERSION } from '@/lib/version'
 import { isHermesInstalled, scanHermesSessions } from '@/lib/hermes-sessions'
 import { registerMcAsDashboard } from '@/lib/gateway-runtime'
-import { getWorkspaceIsolation } from '@/lib/workspace-isolation'
+import { denyUnscopedResourceForStrictWorkspace, getWorkspaceIsolation } from '@/lib/workspace-isolation'
 
 export async function GET(request: NextRequest) {
   // Docker/Kubernetes health probes must work without auth/cookies.
@@ -31,24 +32,28 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'Workspace isolation context is unavailable' }, { status: 403 })
   }
   const includeGlobalRuntime = isolation === 'shared'
+  // Command lines and process ids can carry secrets and belong to the host.
+  const includeHostProcesses = includeGlobalRuntime && !isConfinedAgent(auth.user)
 
   try {
     const { searchParams } = new URL(request.url)
     const action = searchParams.get('action') || 'overview'
 
     if (action === 'overview') {
-      const status = await getSystemStatus(auth.user.workspace_id ?? 1, includeGlobalRuntime)
+      const status = await getSystemStatus(auth.user.workspace_id ?? 1, includeGlobalRuntime, includeHostProcesses)
       return NextResponse.json(status)
     }
 
     if (action === 'dashboard') {
-      const data = await getDashboardData(auth.user.workspace_id ?? 1, includeGlobalRuntime)
+      const data = await getDashboardData(auth.user.workspace_id ?? 1, includeGlobalRuntime, includeHostProcesses)
       return NextResponse.json(data)
     }
 
     if (action === 'gateway') {
+      const isolationDeny = denyUnscopedResourceForStrictWorkspace(auth.user, 'runtime_configuration', new URL(request.url).pathname)
+      if (isolationDeny) return isolationDeny
       const gatewayStatus = await getGatewayStatus()
-      return NextResponse.json(gatewayStatus)
+      return NextResponse.json(includeHostProcesses ? gatewayStatus : { ...gatewayStatus, pid: null })
     }
 
     if (action === 'models') {
@@ -77,9 +82,9 @@ export async function GET(request: NextRequest) {
  * Aggregate all dashboard data in a single request.
  * Combines system health, DB stats, audit summary, and recent activity.
  */
-async function getDashboardData(workspaceId: number, includeGlobalRuntime: boolean) {
+async function getDashboardData(workspaceId: number, includeGlobalRuntime: boolean, includeHostProcesses: boolean) {
   const [system, dbStats] = await Promise.all([
-    getSystemStatus(workspaceId, includeGlobalRuntime),
+    getSystemStatus(workspaceId, includeGlobalRuntime, includeHostProcesses),
     getDbStats(workspaceId),
   ])
 
@@ -253,7 +258,7 @@ function getDbStats(workspaceId: number) {
   }
 }
 
-async function getSystemStatus(workspaceId: number, includeGlobalRuntime: boolean) {
+async function getSystemStatus(workspaceId: number, includeGlobalRuntime: boolean, includeHostProcesses: boolean) {
   const status: any = {
     timestamp: Date.now(),
     uptime: 0,
@@ -316,7 +321,7 @@ async function getSystemStatus(workspaceId: number, includeGlobalRuntime: boolea
     logger.error({ err: error }, 'Error getting disk info')
   }
 
-  try {
+  if (includeHostProcesses) try {
     // ClawdBot processes
     const { stdout: processOutput } = await runCommand(
       'ps',

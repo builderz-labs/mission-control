@@ -61,6 +61,29 @@ export function enforceWorkspaceBoundary(user: User, resourceWorkspaceId: number
 }
 
 /**
+ * True for callers that must stay inside a single agent's data: any identity
+ * bound to an agent that is not admin-scoped. Humans and admin keys are not
+ * confined.
+ */
+export function isConfinedAgent(user: User): user is User & { agent_name: string } {
+  return Boolean(user.agent_name) && user.role !== 'admin'
+}
+
+/**
+ * Reject agent-bound keys on operator functions that have no per-agent form:
+ * execution approvals, shared gateway credentials, host sessions, spawning.
+ *
+ * Returns null when access is allowed, or a 403 NextResponse to return directly.
+ */
+export function denyConfinedAgent(user: User, operation: string): NextResponse | null {
+  if (!isConfinedAgent(user)) return null
+  return NextResponse.json(
+    { error: `Access denied: agent keys may not ${operation}.` },
+    { status: 403 },
+  )
+}
+
+/**
  * Enforce that an agent API key can only access its own agent.
  *
  * Accepts the URL path segment which may be a name ("repo-steward") or a
@@ -72,8 +95,7 @@ export function enforceWorkspaceBoundary(user: User, resourceWorkspaceId: number
  * Returns null when access is allowed, or a 403 NextResponse to return directly.
  */
 export function requireAgentSelfAccess(user: User, targetAgentIdOrName: string): NextResponse | null {
-  if (!user.agent_name) return null
-  if (user.role === 'admin') return null
+  if (!isConfinedAgent(user)) return null
 
   const targetNumeric = Number(targetAgentIdOrName)
   if (Number.isFinite(targetNumeric) && targetNumeric > 0) {
@@ -99,6 +121,18 @@ export function requireAgentSelfAccess(user: User, targetAgentIdOrName: string):
 }
 
 /**
+ * Like requireAgentSelfAccess, for values that are always agent names, such as
+ * a notification recipient. Never treats a numeric name as a database id.
+ */
+export function requireAgentNameAccess(user: User, agentName: string): NextResponse | null {
+  if (!isConfinedAgent(user) || user.agent_name === agentName) return null
+  return NextResponse.json(
+    { error: 'Access denied: agent key may only access its own agent.' },
+    { status: 403 },
+  )
+}
+
+/**
  * Enforce that an agent API key can only access tasks assigned to itself.
  *
  * Human users (no agent_name) and admin-scoped keys are not restricted.
@@ -108,8 +142,7 @@ export function requireAgentSelfAccess(user: User, targetAgentIdOrName: string):
  * Returns null when access is allowed, or a 403 NextResponse to return directly.
  */
 export function requireAgentTaskAccess(user: User, taskAssignedTo: string | null): NextResponse | null {
-  if (!user.agent_name) return null
-  if (user.role === 'admin') return null
+  if (!isConfinedAgent(user)) return null
   if (taskAssignedTo !== user.agent_name) {
     return NextResponse.json({ error: 'Access denied: agent key may only access its own tasks.' }, { status: 403 })
   }
