@@ -10,7 +10,7 @@ import { isOpenCodeInstalled, getOpenCodeVersion, scanOpenCodeSessions } from '.
 import { logger } from './logger'
 import { getDispatchModelId, getModelByAlias } from './models'
 import {
-  isValidInstallerSha256,
+  resolvePinnedInstaller,
   resolvePinnedUserToolSpec,
   runtimeInstallsEnabled,
   verifyInstallerSha256,
@@ -35,15 +35,16 @@ interface ScriptReviewResult {
  * On failure, cleans up and returns null.
  */
 async function downloadAndReviewScript(
-  url: string,
-  expectedSha256: string,
+  runtime: 'openclaw' | 'hermes',
   job: InstallJob,
   env: NodeJS.ProcessEnv,
 ): Promise<{ scriptPath: string; tempDir: string } | null> {
-  if (!isValidInstallerSha256(expectedSha256)) {
-    job.output += '> SECURITY: Installer blocked because no valid SHA-256 digest is configured.\n'
+  const artifact = resolvePinnedInstaller(runtime)
+  if ('error' in artifact) {
+    job.output += `> SECURITY: ${artifact.error}\n`
     return null
   }
+  const { url, sha256 } = artifact
 
   // 1. Download to unpredictable temp dir (prevents symlink race)
   const tempDir = mkdtempSync(join(tmpdir(), 'mc-install-'))
@@ -87,7 +88,7 @@ async function downloadAndReviewScript(
     return null
   }
 
-  const digest = verifyInstallerSha256(installerBytes, expectedSha256)
+  const digest = verifyInstallerSha256(installerBytes, sha256)
   if (!digest.valid) {
     job.output += `> SECURITY: Installer SHA-256 mismatch (received ${digest.actualSha256}).\n`
     rmSync(tempDir, { recursive: true, force: true })
@@ -95,17 +96,15 @@ async function downloadAndReviewScript(
   }
   job.output += `> Verified installer SHA-256: ${digest.actualSha256}\n`
 
-  const regexReport = scanForInjection(content, { context: 'shell' })
-  if (!regexReport.safe) {
-    const criticals = regexReport.matches.filter(m => m.severity === 'critical')
-    if (criticals.length > 0) {
-      job.output += '> SECURITY: Downloaded script blocked by injection guard:\n'
-      for (const m of criticals) {
-        job.output += `>   [${m.rule}] ${m.description}: ${m.matched}\n`
-      }
-      rmSync(tempDir, { recursive: true, force: true })
-      return null
+  const regexReport = scanForInjection(content, { context: 'shell', maxLength: content.length })
+  const criticals = regexReport.matches.filter(m => m.severity === 'critical')
+  if (criticals.length > 0) {
+    job.output += '> SECURITY: Downloaded script blocked by injection guard:\n'
+    for (const m of criticals) {
+      job.output += `>   [${m.rule}] ${m.description}: ${m.matched}\n`
     }
+    rmSync(tempDir, { recursive: true, force: true })
+    return null
   }
 
   // 3. AI security review (if ANTHROPIC_API_KEY is available)
@@ -798,13 +797,7 @@ async function installOpenClawLocal(job: InstallJob): Promise<void> {
     CI: '1',
   }
   try {
-    // Download, review, then execute from secure temp dir
-    const reviewed = await downloadAndReviewScript(
-      'https://get.openclaw.dev',
-      process.env.MC_OPENCLAW_INSTALLER_SHA256 || '',
-      job,
-      env,
-    )
+    const reviewed = await downloadAndReviewScript('openclaw', job, env)
     if (!reviewed) {
       job.status = 'failed'
       job.error = 'Installer download or security review failed'
@@ -814,7 +807,7 @@ async function installOpenClawLocal(job: InstallJob): Promise<void> {
 
     let result
     try {
-      result = await runCommand('bash', [reviewed.scriptPath, '--non-interactive'], {
+      result = await runCommand('bash', [reviewed.scriptPath, '--no-onboard'], {
         timeoutMs: 300_000, env,
         onData: (chunk) => { job.output += chunk },
       })
@@ -864,15 +857,7 @@ async function installHermesLocal(job: InstallJob): Promise<void> {
     DEBIAN_FRONTEND: 'noninteractive',
   }
   try {
-    const hermesUrl = 'https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh'
-
-    // Download, review, then execute from secure temp dir
-    const reviewed = await downloadAndReviewScript(
-      hermesUrl,
-      process.env.MC_HERMES_INSTALLER_SHA256 || '',
-      job,
-      env,
-    )
+    const reviewed = await downloadAndReviewScript('hermes', job, env)
     if (!reviewed) {
       job.status = 'failed'
       job.error = 'Installer download or security review failed'
@@ -880,12 +865,10 @@ async function installHermesLocal(job: InstallJob): Promise<void> {
       return
     }
 
-    // Patch /dev/tty check for non-TTY environments before running
-    await runCommand('sed', ['-i.bak', 's/\\[ -e \\/dev\\/tty \\]/false/g', reviewed.scriptPath], { timeoutMs: 5_000 }).catch(() => {})
-
     let result
     try {
-      result = await runCommand('bash', [reviewed.scriptPath, '--skip-setup'], {
+      // Skip the computer-use driver, which runs a separate, unpinned installer.
+      result = await runCommand('bash', [reviewed.scriptPath, '--skip-setup', '--skip-computer-use'], {
         timeoutMs: 600_000, env,
         onData: (chunk) => { job.output += chunk },
       })
