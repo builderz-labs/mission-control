@@ -4,7 +4,7 @@ import { requireRole } from '@/lib/auth';
 import { agentHeartbeatLimiter } from '@/lib/rate-limit';
 import { logger } from '@/lib/logger';
 import { resolveTaskImplementationTarget } from '@/lib/task-routing';
-import { requireAgentSelfAccess, requireWorkspaceId } from '@/lib/enforcement/workspace-scope';
+import { requireAgentTaskAccess, isConfinedAgent, requireAgentSelfAccess, requireWorkspaceId } from '@/lib/enforcement/workspace-scope';
 
 /**
  * GET /api/agents/[id]/heartbeat - Agent heartbeat check
@@ -104,15 +104,20 @@ export async function GET(
     }
     
     // 4. Check for urgent activities that might need attention
+    // The name match also hits other agents' tasks, so agent keys get only
+    // activity on tasks assigned to them.
+    const ownOnly = isConfinedAgent(auth.user) ? [workspaceId, auth.user.agent_name] : [];
     const urgentActivities = db.prepare(`
       SELECT * FROM activities 
       WHERE type IN ('task_created', 'task_assigned', 'high_priority_alert')
       AND workspace_id = ?
       AND created_at > ?
-      AND description LIKE ?
+      AND description LIKE ?${ownOnly.length
+        ? " AND entity_type = 'task' AND entity_id IN (SELECT id FROM tasks WHERE workspace_id = ? AND assigned_to = ?)"
+        : ''}
       ORDER BY created_at DESC
       LIMIT 5
-    `).all(workspaceId, fourHoursAgo, `%${agent.name}%`);
+    `).all(workspaceId, fourHoursAgo, `%${agent.name}%`, ...ownOnly);
     
     if (urgentActivities.length > 0) {
       workItems.push({
@@ -204,8 +209,9 @@ export async function POST(
 
   // Update direct connection heartbeat if connection_id provided
   if (connection_id) {
-    db.prepare('UPDATE direct_connections SET last_heartbeat = ?, updated_at = ? WHERE connection_id = ? AND status = ? AND workspace_id = ?')
-      .run(now, now, connection_id, 'connected', workspaceId);
+    const ownOnly = isConfinedAgent(auth.user) ? [auth.user.agent_id ?? -1] : [];
+    db.prepare('UPDATE direct_connections SET last_heartbeat = ?, updated_at = ? WHERE connection_id = ? AND status = ? AND workspace_id = ?' + (ownOnly.length ? ' AND agent_id = ?' : ''))
+      .run(now, now, connection_id, 'connected', workspaceId, ...ownOnly);
   }
 
   // Inline token reporting
@@ -230,9 +236,9 @@ export async function POST(
       let taskId: number | null = null
       if (parsedTaskId && parsedTaskId > 0) {
         const taskRow = db.prepare(
-          'SELECT id FROM tasks WHERE id = ? AND workspace_id = ?'
-        ).get(parsedTaskId, workspaceId) as { id?: number } | undefined
-        if (taskRow?.id) {
+          'SELECT id, assigned_to FROM tasks WHERE id = ? AND workspace_id = ?'
+        ).get(parsedTaskId, workspaceId) as { id?: number; assigned_to?: string | null } | undefined
+        if (taskRow?.id && !requireAgentTaskAccess(auth.user, taskRow.assigned_to ?? null)) {
           taskId = taskRow.id
         } else {
           logger.warn({ taskId: parsedTaskId, workspaceId, agent: agent.name }, 'Ignoring token usage with unknown taskId')

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getDatabase, Task, db_helpers } from '@/lib/db';
 import { eventBus } from '@/lib/event-bus';
 import { requireRole } from '@/lib/auth';
+import { denyDispatchTaskReassignment, keepDispatchMetadata, denyDispatchMetadataChange } from '@/lib/enforcement/dispatch-metadata';
 import { mutationLimiter } from '@/lib/rate-limit';
 import { logger } from '@/lib/logger';
 import { validateBody, updateTaskSchema } from '@/lib/validation';
@@ -154,6 +155,10 @@ export async function PUT(
       tags,
       metadata
     } = body;
+    const metadataDeny = denyDispatchMetadataChange(auth.user, metadata, currentTask.metadata)
+    if (metadataDeny) return metadataDeny
+    const reassignDeny = denyDispatchTaskReassignment(auth.user, assigned_to, currentTask)
+    if (reassignDeny) return reassignDeny
     const normalizedStatus = normalizeTaskUpdateStatus({
       currentStatus: currentTask.status,
       requestedStatus,
@@ -284,7 +289,7 @@ export async function PUT(
     }
     if (metadata !== undefined) {
       fieldsToUpdate.push('metadata = ?');
-      updateParams.push(JSON.stringify(metadata));
+      updateParams.push(JSON.stringify(keepDispatchMetadata(auth.user, metadata, currentTask.metadata)));
     }
     
     fieldsToUpdate.push('updated_at = ?');
@@ -487,7 +492,7 @@ export async function DELETE(
     }
 
     // Broadcast to SSE clients
-    eventBus.broadcast('task.deleted', { id: taskId, title: task.title, workspace_id: workspaceId });
+    eventBus.broadcast('task.deleted', { id: taskId, title: task.title, assigned_to: task.assigned_to ?? null, workspace_id: workspaceId });
 
     return NextResponse.json({ success: true });
   } catch (error) {

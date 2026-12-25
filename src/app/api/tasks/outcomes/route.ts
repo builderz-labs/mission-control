@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole } from '@/lib/auth'
+import { isConfinedAgent } from '@/lib/enforcement/workspace-scope'
 import { getDatabase } from '@/lib/db'
 import { logger } from '@/lib/logger'
 
@@ -41,6 +42,7 @@ export async function GET(request: NextRequest) {
     const since = resolveSince(timeframe)
 
     const db = getDatabase()
+    const ownOnly = isConfinedAgent(auth.user) ? [auth.user.agent_name] : []
     const rows = db.prepare(`
       SELECT
         id,
@@ -54,8 +56,8 @@ export async function GET(request: NextRequest) {
       FROM tasks
       WHERE workspace_id = ?
         AND status = 'done'
-        AND (? = 0 OR COALESCE(completed_at, updated_at) >= ?)
-    `).all(workspaceId, since, since) as Array<{
+        AND (? = 0 OR COALESCE(completed_at, updated_at) >= ?)${ownOnly.length ? ' AND assigned_to = ?' : ''}
+    `).all(workspaceId, since, since, ...ownOnly) as Array<{
       id: number
       assigned_to?: string | null
       priority?: string | null

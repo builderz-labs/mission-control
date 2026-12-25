@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getDatabase, Message } from '@/lib/db'
 import { requireRole } from '@/lib/auth'
+import { isConfinedAgent } from '@/lib/enforcement/workspace-scope'
 import { logger } from '@/lib/logger'
 
 /**
@@ -24,6 +25,11 @@ export async function GET(
 
     if (!message) {
       return NextResponse.json({ error: 'Message not found' }, { status: 404 })
+    }
+    if (isConfinedAgent(auth.user)
+      && message.from_agent !== auth.user.agent_name
+      && message.to_agent !== auth.user.agent_name) {
+      return NextResponse.json({ error: 'Access denied: agent key may only access its own messages.' }, { status: 403 })
     }
 
     return NextResponse.json({
@@ -60,6 +66,11 @@ export async function PATCH(
 
     if (!message) {
       return NextResponse.json({ error: 'Message not found' }, { status: 404 })
+    }
+    if (isConfinedAgent(auth.user)
+      && message.from_agent !== auth.user.agent_name
+      && message.to_agent !== auth.user.agent_name) {
+      return NextResponse.json({ error: 'Access denied: agent key may only access its own messages.' }, { status: 403 })
     }
 
     if (body.read) {

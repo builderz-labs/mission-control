@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole } from '@/lib/auth'
+import { denyConfinedAgent } from '@/lib/enforcement/workspace-scope'
+import { denyUnscopedResourceForStrictWorkspace } from '@/lib/workspace-isolation'
 import { config } from '@/lib/config'
 import { logger } from '@/lib/logger'
 import {
@@ -14,6 +16,10 @@ import {
 export async function GET(request: NextRequest) {
   const auth = requireRole(request, 'operator')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const agentDeny = denyConfinedAgent(auth.user, 'use the GNAP integration')
+  if (agentDeny) return agentDeny
+  const isolationDeny = denyUnscopedResourceForStrictWorkspace(auth.user, 'host_administration', new URL(request.url).pathname)
+  if (isolationDeny) return isolationDeny
 
   const gnapConfig = config.gnap
   if (!gnapConfig.enabled) {
@@ -40,6 +46,10 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const auth = requireRole(request, 'operator')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const agentDeny = denyConfinedAgent(auth.user, 'use the GNAP integration')
+  if (agentDeny) return agentDeny
+  const isolationDeny = denyUnscopedResourceForStrictWorkspace(auth.user, 'host_administration', new URL(request.url).pathname)
+  if (isolationDeny) return isolationDeny
 
   const gnapConfig = config.gnap
   if (!gnapConfig.enabled) {

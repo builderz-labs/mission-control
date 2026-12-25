@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole } from '@/lib/auth'
+import { denyUnscopedResourceForStrictWorkspace } from '@/lib/workspace-isolation'
 import { getDatabase, logAuditEvent } from '@/lib/db'
 import { validateBody, updateWorkspaceSchema } from '@/lib/validation'
 import { logger } from '@/lib/logger'
@@ -75,6 +76,12 @@ export async function PUT(
     const nextBrand = brand === undefined ? (existing.brand ?? null) : brand
     const nextIsolation = isolation === undefined ? (existing.isolation ?? 'shared') : isolation
 
+    // A strict workspace cannot lift its own isolation or edit its neighbours.
+    if (Number(id) !== auth.user.workspace_id || nextIsolation !== (existing.isolation ?? 'shared')) {
+      const isolationDeny = denyUnscopedResourceForStrictWorkspace(auth.user, 'host_administration', new URL(request.url).pathname)
+      if (isolationDeny) return isolationDeny
+    }
+
     // Don't allow renaming the default workspace slug
     const now = Math.floor(Date.now() / 1000)
     db.prepare(
@@ -114,6 +121,8 @@ export async function DELETE(
 ) {
   const auth = requireRole(request, 'admin')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const isolationDeny = denyUnscopedResourceForStrictWorkspace(auth.user, 'host_administration', new URL(request.url).pathname)
+  if (isolationDeny) return isolationDeny
 
   try {
     const db = getDatabase()

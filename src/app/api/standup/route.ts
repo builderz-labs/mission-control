@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDatabase, db_helpers } from '@/lib/db';
 import { requireRole } from '@/lib/auth';
+import { denyConfinedAgent } from '@/lib/enforcement/workspace-scope';
 import { logger } from '@/lib/logger';
 
 /**
@@ -10,6 +11,8 @@ import { logger } from '@/lib/logger';
 export async function POST(request: NextRequest) {
   const auth = requireRole(request, 'operator');
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status });
+  const agentDeny = denyConfinedAgent(auth.user, 'generate standup reports');
+  if (agentDeny) return agentDeny;
 
   try {
     const db = getDatabase();

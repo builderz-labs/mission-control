@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getDatabase } from '@/lib/db'
 import { requireRole } from '@/lib/auth'
+import { isConfinedAgent } from '@/lib/enforcement/workspace-scope'
 import { logger } from '@/lib/logger'
 import {
   ensureTenantWorkspaceAccess,
@@ -52,13 +53,14 @@ export async function GET(
     `).get(projectId, workspaceId)
     if (!project) return NextResponse.json({ error: 'Project not found' }, { status: 404 })
 
+    const ownOnly = isConfinedAgent(auth.user) ? [auth.user.agent_name] : []
     const tasks = db.prepare(`
       SELECT t.*, p.name as project_name, p.ticket_prefix as project_prefix
       FROM tasks t
       LEFT JOIN projects p ON p.id = t.project_id AND p.workspace_id = t.workspace_id
-      WHERE t.workspace_id = ? AND t.project_id = ?
+      WHERE t.workspace_id = ? AND t.project_id = ?${ownOnly.length ? ' AND t.assigned_to = ?' : ''}
       ORDER BY t.created_at DESC
-    `).all(workspaceId, projectId)
+    `).all(workspaceId, projectId, ...ownOnly)
 
     return NextResponse.json({
       project,

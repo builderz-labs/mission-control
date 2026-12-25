@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole } from '@/lib/auth'
-import { attachEval } from '@/lib/runs'
+import { requireAgentSelfAccess } from '@/lib/enforcement/workspace-scope'
+import { attachEval, getRun } from '@/lib/runs'
 import { logger } from '@/lib/logger'
 
 /**
@@ -24,6 +25,11 @@ export async function PUT(
         { status: 400 },
       )
     }
+
+    const run = getRun(run_id, workspaceId)
+    if (!run) return NextResponse.json({ error: 'Run not found' }, { status: 404 })
+    const selfDeny = requireAgentSelfAccess(auth.user, run.agent_id)
+    if (selfDeny) return selfDeny
 
     const updated = attachEval(run_id, body, workspaceId)
     if (!updated) return NextResponse.json({ error: 'Run not found' }, { status: 404 })

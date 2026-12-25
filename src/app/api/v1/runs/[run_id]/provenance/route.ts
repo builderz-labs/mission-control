@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole } from '@/lib/auth'
-import { getRunProvenance } from '@/lib/runs'
+import { requireAgentSelfAccess } from '@/lib/enforcement/workspace-scope'
+import { getRun } from '@/lib/runs'
 import { logger } from '@/lib/logger'
 
 /**
@@ -16,11 +17,12 @@ export async function GET(
   try {
     const { run_id } = await params
     const workspaceId = auth.user.workspace_id ?? 1
-    const provenance = getRunProvenance(run_id, workspaceId)
+    const run = getRun(run_id, workspaceId)
+    if (!run) return NextResponse.json({ error: 'Run not found' }, { status: 404 })
+    const selfDeny = requireAgentSelfAccess(auth.user, run.agent_id)
+    if (selfDeny) return selfDeny
 
-    if (!provenance) return NextResponse.json({ error: 'Run not found' }, { status: 404 })
-
-    return NextResponse.json(provenance, {
+    return NextResponse.json(run.provenance, {
       headers: { 'X-Agent-Run-Protocol': '0.1.0' },
     })
   } catch (error) {

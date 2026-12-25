@@ -14,6 +14,10 @@ vi.mock('@/lib/config', () => ({
     openclawHome: '/tmp/openclaw-test',
   },
 }))
+vi.mock('@/lib/workspace-isolation', () => ({
+  denyUnscopedResourceForStrictWorkspace: vi.fn(() => null),
+}))
+
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), warn: vi.fn() } }))
 
 const operator = {

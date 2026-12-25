@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole } from '@/lib/auth'
+import { isConfinedAgent } from '@/lib/enforcement/workspace-scope'
 import { eventBus } from '@/lib/event-bus'
 import { logger } from '@/lib/logger'
 import { getDatabase, db_helpers } from '@/lib/db'
@@ -16,7 +17,9 @@ export async function POST(request: NextRequest) {
 
   try {
     const body = await request.json()
-    const { event, session_id, source, timestamp, agent_name } = body
+    const { event, session_id, source, timestamp } = body
+    // An agent key can report only for itself.
+    const agent_name = isConfinedAgent(auth.user) ? auth.user.agent_name : body.agent_name
     const workspaceId = auth.user.workspace_id ?? 1
 
     if (!event) {
