@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { APP_VERSION } from '@/lib/version'
 import { getPluginNavItems } from '@/lib/plugins'
 import { apiFetch } from '@/lib/api-client'
+import { SETTINGS_CHANGED_EVENT } from '@/lib/general-settings'
 
 interface NavItem {
   id: string
@@ -132,6 +133,27 @@ export function NavRail() {
   const prefetchPanel = usePrefetchPanel()
   const tn = useTranslations('nav')
   const tc = useTranslations('common')
+  const [showPromoLinks, setShowPromoLinks] = useState(true)
+
+  useEffect(() => {
+    let cancelled = false
+
+    const loadPromoLinksSetting = async () => {
+      try {
+        const data = await apiFetch<{ show_promo_links: boolean }>('/api/settings/general')
+        if (!cancelled) setShowPromoLinks(data.show_promo_links !== false)
+      } catch {
+        // Keep the historical visible default if the setting cannot be read.
+      }
+    }
+
+    void loadPromoLinksSetting()
+    window.addEventListener(SETTINGS_CHANGED_EVENT, loadPromoLinksSetting)
+    return () => {
+      cancelled = true
+      window.removeEventListener(SETTINGS_CHANGED_EVENT, loadPromoLinksSetting)
+    }
+  }, [])
 
   // Translate a nav item label using the translation key map
   function tLabel(id: string, fallback: string): string {
@@ -416,7 +438,7 @@ export function NavRail() {
         </div>
 
         {/* Promo banners */}
-        {sidebarExpanded && (
+        {sidebarExpanded && showPromoLinks && (
           <div className="px-2 pb-2 space-y-2 shrink-0">
             <a
               href="https://x.com/nykdotdev/status/2022996371922649192?s=20"
