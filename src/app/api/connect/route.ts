@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getDatabase, db_helpers } from '@/lib/db'
 import { requireRole } from '@/lib/auth'
+import { isConfinedAgent, requireAgentNameAccess } from '@/lib/enforcement/workspace-scope'
 import { validateBody, connectSchema } from '@/lib/validation'
 import { eventBus } from '@/lib/event-bus'
 import { randomUUID } from 'crypto'
@@ -19,6 +20,8 @@ export async function POST(request: NextRequest) {
   if ('error' in validation) return validation.error
 
   const { tool_name, tool_version, agent_name, agent_role, metadata } = validation.data
+  const selfDeny = requireAgentNameAccess(auth.user, agent_name)
+  if (selfDeny) return selfDeny
   const db = getDatabase()
   const now = Math.floor(Date.now() / 1000)
   const workspaceId = auth.user.workspace_id ?? 1;
@@ -84,13 +87,14 @@ export async function GET(request: NextRequest) {
 
   const db = getDatabase()
   const workspaceId = auth.user.workspace_id ?? 1;
+  const ownOnly = isConfinedAgent(auth.user)
   const connections = db.prepare(`
     SELECT dc.*, a.name as agent_name, a.status as agent_status, a.role as agent_role
     FROM direct_connections dc
     JOIN agents a ON dc.agent_id = a.id
-    WHERE a.workspace_id = ?
+    WHERE a.workspace_id = ?${ownOnly ? ' AND a.name = ?' : ''}
     ORDER BY dc.created_at DESC
-  `).all(workspaceId)
+  `).all(...(ownOnly ? [workspaceId, auth.user.agent_name] : [workspaceId]))
 
   return NextResponse.json({ connections })
 }
@@ -119,7 +123,7 @@ export async function DELETE(request: NextRequest) {
   const workspaceId = auth.user.workspace_id ?? 1;
 
   const conn = db.prepare(`
-    SELECT dc.*
+    SELECT dc.*, a.name as agent_name
     FROM direct_connections dc
     JOIN agents a ON a.id = dc.agent_id
     WHERE dc.connection_id = ? AND a.workspace_id = ?
@@ -127,6 +131,8 @@ export async function DELETE(request: NextRequest) {
   if (!conn) {
     return NextResponse.json({ error: 'Connection not found' }, { status: 404 })
   }
+  const selfDeny = requireAgentNameAccess(auth.user, conn.agent_name)
+  if (selfDeny) return selfDeny
 
   db.prepare('UPDATE direct_connections SET status = ?, updated_at = ? WHERE connection_id = ? AND workspace_id = ?')
     .run('disconnected', now, connection_id, workspaceId)

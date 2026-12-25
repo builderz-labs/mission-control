@@ -7,12 +7,12 @@ export class OpenClawAdapter implements FrameworkAdapter {
 
   async register(agent: AgentRegistration): Promise<void> {
     eventBus.broadcast('agent.created', {
+      ...agent.metadata,
       workspace_id: agent.workspaceId,
       id: agent.agentId,
       name: agent.name,
       framework: this.framework,
       status: 'online',
-      ...agent.metadata,
     })
   }
 

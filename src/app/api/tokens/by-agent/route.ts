@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole } from '@/lib/auth'
+import { agentLabelAccess } from '@/lib/enforcement/agent-sessions'
 import { getDatabase } from '@/lib/db'
 import { calculateTokenCost } from '@/lib/token-pricing'
 import { getProviderSubscriptionFlags } from '@/lib/provider-subscriptions'
@@ -113,7 +114,8 @@ export async function GET(request: NextRequest) {
     }
 
     // Assemble final response
-    const agents: AgentBreakdown[] = rows.map((row) => {
+    const ownsUsage = agentLabelAccess(auth.user)
+    const agents: AgentBreakdown[] = rows.filter((row) => ownsUsage(row.agent_key)).map((row) => {
       const models = modelsByAgent.get(row.agent_key) || []
       const totalCost = models.reduce((sum, m) => sum + m.cost, 0)
       return {

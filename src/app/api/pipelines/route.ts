@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getDatabase, db_helpers } from '@/lib/db'
 import { requireRole } from '@/lib/auth'
+import { denyConfinedAgent } from '@/lib/enforcement/workspace-scope'
 import { validateBody, createPipelineSchema } from '@/lib/validation'
 import { mutationLimiter } from '@/lib/rate-limit'
 import { logger } from '@/lib/logger'
@@ -74,6 +75,8 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const auth = requireRole(request, 'operator')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const agentDeny = denyConfinedAgent(auth.user, 'change pipelines')
+  if (agentDeny) return agentDeny
 
   const rateCheck = mutationLimiter(request)
   if (rateCheck) return rateCheck
@@ -131,6 +134,8 @@ export async function POST(request: NextRequest) {
 export async function PUT(request: NextRequest) {
   const auth = requireRole(request, 'operator')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const agentDeny = denyConfinedAgent(auth.user, 'change pipelines')
+  if (agentDeny) return agentDeny
 
   try {
     const db = getDatabase()
@@ -183,6 +188,8 @@ export async function PUT(request: NextRequest) {
 export async function DELETE(request: NextRequest) {
   const auth = requireRole(request, 'operator')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const agentDeny = denyConfinedAgent(auth.user, 'change pipelines')
+  if (agentDeny) return agentDeny
 
   try {
     const db = getDatabase()

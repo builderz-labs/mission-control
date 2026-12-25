@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole } from '@/lib/auth'
+import { denyConfinedAgent } from '@/lib/enforcement/workspace-scope'
 import { isTmuxAvailable, tmuxSessionExists, listTmuxSessions, listPtySessions } from '@/lib/pty-manager'
 import { denyUnscopedResourceForStrictWorkspace } from '@/lib/workspace-isolation'
 
@@ -12,6 +13,8 @@ import { denyUnscopedResourceForStrictWorkspace } from '@/lib/workspace-isolatio
 export async function POST(request: NextRequest) {
   const auth = requireRole(request, 'operator')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const agentDeny = denyConfinedAgent(auth.user, 'attach to terminals')
+  if (agentDeny) return agentDeny
   const isolationDeny = denyUnscopedResourceForStrictWorkspace(
     auth.user,
     'terminal_sessions',
@@ -79,6 +82,8 @@ export async function POST(request: NextRequest) {
 export async function GET(request: NextRequest) {
   const auth = requireRole(request, 'viewer')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const agentDeny = denyConfinedAgent(auth.user, 'attach to terminals')
+  if (agentDeny) return agentDeny
   const isolationDeny = denyUnscopedResourceForStrictWorkspace(
     auth.user,
     'terminal_sessions',

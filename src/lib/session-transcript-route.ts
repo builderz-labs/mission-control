@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import Database from 'better-sqlite3'
 import { config } from '@/lib/config'
 import { requireRole } from '@/lib/auth'
+import { denyConfinedAgent } from '@/lib/enforcement/workspace-scope'
 import { logger } from '@/lib/logger'
 import { getOpenCodeDbCandidates, epochMsToIso } from '@/lib/opencode-sessions'
 import { denyUnscopedResourceForStrictWorkspace } from '@/lib/workspace-isolation'
@@ -461,6 +462,8 @@ function readHermesTranscript(sessionId: string, limit: number): TranscriptMessa
 export async function GET(request: NextRequest) {
   const auth = requireRole(request, 'viewer')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const agentDeny = denyConfinedAgent(auth.user, 'read host session transcripts')
+  if (agentDeny) return agentDeny
   const isolationDenied = denyUnscopedResourceForStrictWorkspace(auth.user, 'session_transcripts', new URL(request.url).pathname)
   if (isolationDenied) return isolationDenied
 

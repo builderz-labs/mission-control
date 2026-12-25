@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole } from '@/lib/auth'
+import { getDatabase } from '@/lib/db'
+import { isConfinedAgent, requireAgentNameAccess, requireAgentTaskAccess } from '@/lib/enforcement/workspace-scope'
 import { getAdapter, listAdapters } from '@/lib/adapters'
 import { agentHeartbeatLimiter } from '@/lib/rate-limit'
 import { logger } from '@/lib/logger'
@@ -58,6 +60,12 @@ export async function POST(request: NextRequest) {
     }, { status: 400 })
   }
 
+  // Every action names the agent it acts for.
+  if (payload.agentId) {
+    const selfDeny = requireAgentNameAccess(auth.user, String(payload.agentId))
+    if (selfDeny) return selfDeny
+  }
+
   try {
     switch (action) {
       case 'register': {
@@ -65,6 +73,8 @@ export async function POST(request: NextRequest) {
         if (!agentId || !name) {
           return NextResponse.json({ error: 'payload.agentId and payload.name required' }, { status: 400 })
         }
+        const nameDeny = requireAgentNameAccess(auth.user, String(name))
+        if (nameDeny) return nameDeny
         await adapter.register({ agentId, name, framework, metadata, workspaceId })
         return NextResponse.json({ ok: true, action: 'register', framework })
       }
@@ -82,6 +92,13 @@ export async function POST(request: NextRequest) {
         const { taskId, agentId, progress, status: taskStatus, output } = payload
         if (!taskId || !agentId) {
           return NextResponse.json({ error: 'payload.taskId and payload.agentId required' }, { status: 400 })
+        }
+        if (isConfinedAgent(auth.user)) {
+          const task = getDatabase()
+            .prepare('SELECT assigned_to FROM tasks WHERE id = ? AND workspace_id = ?')
+            .get(taskId, workspaceId) as { assigned_to: string | null } | undefined
+          const taskDeny = requireAgentTaskAccess(auth.user, task?.assigned_to ?? null)
+          if (taskDeny) return taskDeny
         }
         await adapter.reportTask({ taskId, agentId, progress: progress ?? 0, status: taskStatus || 'in_progress', output, workspaceId })
         return NextResponse.json({ ok: true, action: 'report', framework })

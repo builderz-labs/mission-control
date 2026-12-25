@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { requireRole } from '@/lib/auth'
+import { requireGatewaySessionAccess } from '@/lib/enforcement/agent-sessions'
 import { config } from '@/lib/config'
 import { logger } from '@/lib/logger'
 import { denyUnscopedResourceForStrictWorkspace } from '@/lib/workspace-isolation'
@@ -31,6 +32,8 @@ export async function GET(request: NextRequest) {
   if (!sessionKey) {
     return NextResponse.json({ error: 'key is required' }, { status: 400 })
   }
+  const sessionDeny = requireGatewaySessionAccess(auth.user, sessionKey)
+  if (sessionDeny) return sessionDeny
 
   const stateDir = config.openclawStateDir
   if (!stateDir) {

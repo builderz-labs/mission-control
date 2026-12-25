@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getDatabase } from '@/lib/db'
 import { requireRole } from '@/lib/auth'
+import { denyConfinedAgent } from '@/lib/enforcement/workspace-scope'
 import { mutationLimiter } from '@/lib/rate-limit'
 import { logger } from '@/lib/logger'
 import {
@@ -71,6 +72,8 @@ export async function POST(
 ) {
   const auth = requireRole(request, 'operator')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const agentDeny = denyConfinedAgent(auth.user, 'change projects')
+  if (agentDeny) return agentDeny
 
   const rateCheck = mutationLimiter(request)
   if (rateCheck) return rateCheck
@@ -129,6 +132,8 @@ export async function DELETE(
 ) {
   const auth = requireRole(request, 'operator')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const agentDeny = denyConfinedAgent(auth.user, 'change projects')
+  if (agentDeny) return agentDeny
 
   const rateCheck = mutationLimiter(request)
   if (rateCheck) return rateCheck
