@@ -2,6 +2,8 @@ name: Star Chart
 
 # Refresh the self-hosted star-history SVGs weekly. Self-hosted so the
 # README chart stays correct regardless of third-party chart services.
+# main requires a pull request and signed commits, so this opens or updates
+# a pull request instead of pushing directly to main.
 
 on:
   schedule:
@@ -16,6 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -24,14 +27,46 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/gen-star-history.py "$GITHUB_REPOSITORY" docs/star-history
 
-      - name: Commit if changed
+      - name: Open or update chart pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if git diff --quiet -- docs/star-history-light.svg docs/star-history-dark.svg; then
+          set -euo pipefail
+          files=(docs/star-history-light.svg docs/star-history-dark.svg)
+          if git diff --quiet -- "${files[@]}"; then
             echo "No chart changes."
             exit 0
           fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs/star-history-light.svg docs/star-history-dark.svg
-          git commit -m "chore: refresh star-history charts"
-          git push
+          branch="chore/star-history-charts"
+          base_oid="$(git rev-parse HEAD)"
+          repo_id="$(gh api graphql -f query='query($owner:String!,$name:String!){repository(owner:$owner,name:$name){id}}' -f owner="${GITHUB_REPOSITORY%/*}" -f name="${GITHUB_REPOSITORY#*/}" --jq .data.repository.id)"
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${branch}" >/dev/null 2>&1; then
+            expected_oid="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${branch}" --jq .object.sha)"
+          else
+            gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/heads/${branch}" -f sha="$base_oid" >/dev/null
+            expected_oid="$base_oid"
+          fi
+          additions='[]'
+          for f in "${files[@]}"; do
+            if git diff --quiet -- "$f"; then
+              continue
+            fi
+            encoded="$(base64 -w0 "$f")"
+            additions="$(jq -c --arg path "$f" --arg contents "$encoded" '. + [{path:$path, contents:$contents}]' <<<"$additions")"
+          done
+          jq -n \
+            --arg repo "$repo_id" \
+            --arg branch "$branch" \
+            --arg expected "$expected_oid" \
+            --argjson additions "$additions" \
+            '{query:"mutation($input:CreateCommitOnBranchInput!){createCommitOnBranch(input:$input){commit{oid}}}", variables:{input:{branch:{repositoryId:$repo, branchName:$branch}, expectedHeadOid:$expected, message:{headline:"chore: refresh star-history charts"}, fileChanges:{additions:$additions}}}}' \
+            > /tmp/star-chart-commit.json
+          gh api graphql --input /tmp/star-chart-commit.json >/dev/null
+          existing="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --state open --json number --jq '.[0].number // empty')"
+          if [ -z "$existing" ]; then
+            gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
+              --title "chore: refresh star-history charts" \
+              --body "Automated star-history refresh. Opened as a pull request because main rejects direct pushes."
+          else
+            echo "Pull request #${existing} already tracks ${branch}."
+          fi
