@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { existsSync } from 'node:fs'
 import { APP_VERSION } from '@/lib/version'
+import { requireRole } from '@/lib/auth'
 
 const GITHUB_RELEASES_URL =
   'https://api.github.com/repos/builderz-labs/mission-control/releases/latest'
@@ -26,7 +27,13 @@ const FETCH_TIMEOUT_MS = 5_000
 const FAILURE_BACKOFF_MS = 10 * 60_000
 let lastFailureAt = 0
 
-export async function GET() {
+export async function GET(request: Request) {
+  // Defense in depth: the proxy requires *some* credential for this route but
+  // only checks presence; validate it here so a forged cookie or key-shaped
+  // value cannot read version/deployment details.
+  const auth = requireRole(request, 'viewer')
+  if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+
   if (lastFailureAt && Date.now() - lastFailureAt < FAILURE_BACKOFF_MS) {
     return NextResponse.json(
       { updateAvailable: false, currentVersion: APP_VERSION },

@@ -18,6 +18,8 @@ export async function GET(request: NextRequest) {
 
   const encoder = new TextEncoder()
 
+  let cleanup: (() => void) | null = null
+
   const stream = new ReadableStream({
     start(controller) {
       const send = (event: ServerEvent) => {
@@ -43,12 +45,27 @@ export async function GET(request: NextRequest) {
         }
       }, 30_000)
 
-      // Cleanup on close
-      request.signal.addEventListener('abort', () => {
+      cleanup = () => {
         eventBus.off('server-event', send)
         clearInterval(heartbeat)
+      }
+
+      // Cleanup on close
+      request.signal.addEventListener('abort', () => {
+        if (cleanup) {
+          cleanup()
+          cleanup = null
+        }
         try { controller.close() } catch { /* already closed */ }
-      })
+      }, { once: true })
+    },
+
+    cancel() {
+      // Consumer cancelled the stream (client disconnect) without an abort event.
+      if (cleanup) {
+        cleanup()
+        cleanup = null
+      }
     },
   })
 
