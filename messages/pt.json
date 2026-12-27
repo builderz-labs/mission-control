@@ -272,6 +272,7 @@
     "eventsAppearLocal": "Eventos aparecem quando você cria tarefas ou agentes são atualizados",
     "eventsStreamGateway": "Eventos são transmitidos aqui do gateway e do banco de dados local",
     "activeSessions": "Sessões ativas",
+    "openConversation": "Abrir conversa e detalhes do trabalho",
     "noActiveSessions": "Sem sessões ativas",
     "activeSession": "Ativa",
     "idleSession": "Ociosa"
@@ -946,6 +947,9 @@
   },
   "sessionDetails": {
     "title": "Gestão de sessões",
+    "viewDetails": "Ver detalhes →",
+    "ageAgo": "há {age}",
+    "openConversation": "Abrir conversa e detalhes do trabalho",
     "subtitle": "Monitorar e gerenciar sessões ativas de agentes",
     "filter": "Filtrar",
     "filterAll": "Todas as sessões",

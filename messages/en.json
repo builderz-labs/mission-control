@@ -272,6 +272,7 @@
     "eventsAppearLocal": "Events appear when you create tasks or agents update",
     "eventsStreamGateway": "Events stream here from the gateway and local DB",
     "activeSessions": "Active Sessions",
+    "openConversation": "Open conversation and work details",
     "noActiveSessions": "No active sessions",
     "activeSession": "Active",
     "idleSession": "Idle"
@@ -946,6 +947,9 @@
   },
   "sessionDetails": {
     "title": "Session Management",
+    "viewDetails": "View details →",
+    "ageAgo": "{age} ago",
+    "openConversation": "Open conversation and work details",
     "subtitle": "Monitor and manage active agent sessions",
     "filter": "Filter",
     "filterAll": "All Sessions",
