@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole } from '@/lib/auth'
+import { denyUnscopedResourceForStrictWorkspace } from '@/lib/workspace-isolation'
 import { getDatabase } from '@/lib/db'
 import { isPromoLinksEnabled, SHOW_PROMO_LINKS_SETTING_KEY } from '@/lib/general-settings'
 
@@ -10,6 +11,8 @@ import { isPromoLinksEnabled, SHOW_PROMO_LINKS_SETTING_KEY } from '@/lib/general
 export async function GET(request: NextRequest) {
   const auth = requireRole(request, 'viewer')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const isolationDenied = denyUnscopedResourceForStrictWorkspace(auth.user, 'host_administration', new URL(request.url).pathname)
+  if (isolationDenied) return isolationDenied
 
   const db = getDatabase()
   const row = db
