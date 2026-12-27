@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server'
+import { requireRole } from '@/lib/auth'
 
 const VERSION = '1.3.0'
-export const revalidate = 300
+export const dynamic = 'force-dynamic'
 
 interface Endpoint {
   path: string
@@ -175,10 +176,15 @@ const payload = {
   },
 }
 
-export async function GET() {
+export async function GET(request: Request) {
+  // Defense in depth: validate the session/API key in the handler; the proxy
+  // only checks credential presence (OpenAPI declares this route as authenticated).
+  const auth = requireRole(request, 'viewer')
+  if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+
   return NextResponse.json(payload, {
     headers: {
-      'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=600',
+      'Cache-Control': 'private, max-age=300',
     },
   })
 }
