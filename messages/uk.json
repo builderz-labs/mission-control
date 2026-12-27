@@ -1286,7 +1286,7 @@
     "colSource": "Джерело",
     "colInput": "Вхідні дані",
     "statusBlocked": "заблоковано",
-    "statusPassed": "пропущено",
+    "statusPassed": "пройдено",
     "securityTimeline": "Хронологія безпеки ({timeframe})",
     "noTimelineData": "Немає даних хронології",
     "chartAuthEvents": "Події автентифікації",
