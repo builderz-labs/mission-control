@@ -138,7 +138,7 @@ export function LiveFeed() {
           {sessions.filter(s => s.active).slice(0, 4).map(session => (
             <button key={session.id} type="button"
               onClick={() => { setActiveConversation(`session:${session.kind}:${session.id}`); navigateToPanel('chat') }}
-              title="Open conversation and work details"
+              title={t('openConversation')}
               className="w-full text-left flex items-center gap-1.5 text-2xs hover:bg-secondary/50 rounded px-1 py-1">
               <div className="w-1.5 h-1.5 rounded-full bg-green-500" />
               <span className="text-foreground truncate flex-1 font-mono-tight">{session.key || session.id}</span>

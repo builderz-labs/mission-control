@@ -179,6 +179,8 @@ function listRecentFiles(root: string, ext: string, limit: number): string[] {
   return files.slice(0, Math.max(1, limit)).map((f) => f.path)
 }
 
+const LEGACY_TRANSCRIPT_SCAN_LIMIT = 300
+
 /** Resolve standard filenames first; inspect small headers only for legacy names. */
 function sessionFiles(root: string, sessionId: string): string[] {
   const files = listRecentFiles(root, '.jsonl', Number.MAX_SAFE_INTEGER)
@@ -187,7 +189,9 @@ function sessionFiles(root: string, sessionId: string): string[] {
     return name === sessionId || name.endsWith(`-${sessionId}`)
   })
   if (matches.length > 0) return matches
-  return files.filter((file) => {
+  // Legacy names: only read headers of the most recent files, so a lookup for an
+  // unknown id cannot read 64 KB of every transcript on disk.
+  return files.slice(0, LEGACY_TRANSCRIPT_SCAN_LIMIT).filter((file) => {
     let fd: number | undefined
     try {
       fd = fs.openSync(file, 'r')

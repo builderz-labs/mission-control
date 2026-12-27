@@ -1,9 +1,11 @@
 'use client'
 
+import { useTranslations } from 'next-intl'
 import type { DashboardData } from '../widget-primitives'
 
 export function SessionWorkbenchWidget({ data }: { data: DashboardData }) {
   const { isLocal, sessions, isSessionsLoading, openSession } = data
+  const t = useTranslations('sessionDetails')
 
   return (
     <div className="panel">
@@ -34,7 +36,7 @@ export function SessionWorkbenchWidget({ data }: { data: DashboardData }) {
                 type="button"
                 onClick={() => openSession(session)}
                 className="w-full text-left flex items-center gap-3"
-                title={`${session.key || session.id} — Open conversation and work details`}
+                title={`${session.key || session.id} — ${t('openConversation')}`}
               >
                 <div className={`w-2 h-2 rounded-full shrink-0 ${session.active ? 'bg-green-500' : 'bg-muted-foreground/30'}`} />
                 <div className="flex-1 min-w-0">
@@ -48,8 +50,8 @@ export function SessionWorkbenchWidget({ data }: { data: DashboardData }) {
                 <div className="text-right shrink-0">
                   <div className="text-2xs font-mono-tight text-muted-foreground">{session.tokens}</div>
                   <div className="text-2xs text-muted-foreground">{session.activityState || (session.active ? 'recent' : 'idle')}</div>
-                  <div className="text-2xs text-muted-foreground">{session.age} ago</div>
-                  <div className="text-2xs text-primary">View details →</div>
+                  <div className="text-2xs text-muted-foreground">{session.age === '-' ? session.age : t('ageAgo', { age: session.age })}</div>
+                  <div className="text-2xs text-primary">{t('viewDetails')}</div>
                 </div>
               </button>
             </div>

@@ -334,6 +334,11 @@ let lastSyncAt = 0
 let lastSyncResult: { ok: boolean; message: string } = { ok: true, message: 'Not yet scanned' }
 const SYNC_THROTTLE_MS = 30_000
 
+/** True once this process has completed (or failed) at least one Claude session sync. */
+export function hasClaudeSessionSnapshot(): boolean {
+  return lastSyncAt > 0
+}
+
 /** Scan and upsert sessions into the database (throttled to avoid repeated disk scans) */
 let syncInFlight: Promise<{ ok: boolean; message: string }> | null = null
 

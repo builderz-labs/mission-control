@@ -272,6 +272,7 @@
     "eventsAppearLocal": "创建任务或智能体更新时，事件会在此显示",
     "eventsStreamGateway": "事件从网关和本地数据库流式传输到此处",
     "activeSessions": "活跃会话",
+    "openConversation": "打开对话和工作详情",
     "noActiveSessions": "无活跃会话",
     "activeSession": "活跃",
     "idleSession": "空闲"
@@ -1186,6 +1187,9 @@
   },
   "sessionDetails": {
     "title": "会话管理",
+    "viewDetails": "查看详情 →",
+    "ageAgo": "{age}前",
+    "openConversation": "打开对话和工作详情",
     "subtitle": "监控和管理活动的代理会话",
     "filter": "筛选",
     "filterAll": "全部会话",

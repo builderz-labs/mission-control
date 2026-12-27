@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getAllGatewaySessions } from '@/lib/sessions'
-import { syncClaudeSessions } from '@/lib/claude-sessions'
+import { hasClaudeSessionSnapshot, syncClaudeSessions } from '@/lib/claude-sessions'
 import { scanCodexSessions } from '@/lib/codex-sessions'
 import { scanHermesSessions } from '@/lib/hermes-sessions'
 import { scanOpenCodeSessions } from '@/lib/opencode-sessions'
@@ -37,7 +37,13 @@ export async function GET(request: NextRequest) {
     // Always include local sessions alongside gateway sessions
     // Serve the last DB snapshot while the scanner refreshes in the background.
     // syncClaudeSessions coalesces concurrent refreshes and catches scan failures.
-    void syncClaudeSessions()
+    // Before the first sync of this process there is no snapshot yet, so wait for it;
+    // otherwise a fresh install would return no local sessions on the first call.
+    if (hasClaudeSessionSnapshot()) {
+      void syncClaudeSessions()
+    } else {
+      await syncClaudeSessions()
+    }
     const claudeSessions = getLocalClaudeSessions()
     const codexSessions = getLocalCodexSessions()
     const hermesSessions = getLocalHermesSessions()

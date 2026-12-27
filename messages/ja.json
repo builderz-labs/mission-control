@@ -272,6 +272,7 @@
     "eventsAppearLocal": "タスクを作成したりエージェントが更新されると、イベントが表示されます",
     "eventsStreamGateway": "ゲートウェイとローカルDBからイベントがストリーミングされます",
     "activeSessions": "アクティブセッション",
+    "openConversation": "会話と作業の詳細を開く",
     "noActiveSessions": "アクティブセッションなし",
     "activeSession": "アクティブ",
     "idleSession": "アイドル"
@@ -946,6 +947,9 @@
   },
   "sessionDetails": {
     "title": "セッション管理",
+    "viewDetails": "詳細を表示 →",
+    "ageAgo": "{age}前",
+    "openConversation": "会話と作業の詳細を開く",
     "subtitle": "エージェントセッションの監視と管理",
     "filter": "フィルター",
     "filterAll": "すべてのセッション",
