@@ -58,6 +58,7 @@
     "tailwind-merge": "^3.7.3",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.9.3",
+    "unist-util-visit": "^5.1.0",
     "ws": "^8.23.4",
     "zod": "^4.6.7",
     "zustand": "^5.1.0"
@@ -68,6 +69,7 @@
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",
     "@types/better-sqlite3": "^9.6.0",
+    "@types/mdast": "^4.0.4",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
@@ -77,6 +79,7 @@
     "fast-check": "4.11.0",
     "jsdom": "^31.3.0",
     "pino-pretty": "^13.2.0",
+    "unified": "^11.0.5",
     "vite": "^8.4.2",
     "vite-tsconfig-paths": "^6.1.1",
     "vitest": "^5.1.2"
