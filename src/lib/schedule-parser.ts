@@ -16,6 +16,8 @@
  *   fallback: treat as raw cron expression
  */
 
+import { isCronMatch } from './cron-occurrences'
+
 export interface ParsedSchedule {
   cronExpr: string
   humanReadable: string
@@ -179,17 +181,8 @@ export function parseNaturalSchedule(input: string): ParsedSchedule | null {
 /** Check if a cron expression is due given a reference time and last spawn time */
 export function isCronDue(cronExpr: string, nowMs: number, lastSpawnedAtMs: number): boolean {
   const now = new Date(nowMs)
-  const parts = cronExpr.split(/\s+/)
-  if (parts.length !== 5) return false
-
-  const [minExpr, hourExpr, , , dowExpr] = parts
-
-  // Check minute
-  if (!matchesCronField(minExpr, now.getMinutes())) return false
-  // Check hour
-  if (!matchesCronField(hourExpr, now.getHours())) return false
-  // Check day of week
-  if (!matchesCronField(dowExpr, now.getDay())) return false
+  if (cronExpr.split(/\s+/).length !== 5) return false
+  if (!isCronMatch(cronExpr, now)) return false
 
   // Prevent duplicate spawn within same minute
   if (lastSpawnedAtMs > 0) {
@@ -206,28 +199,4 @@ export function isCronDue(cronExpr: string, nowMs: number, lastSpawnedAtMs: numb
   }
 
   return true
-}
-
-function matchesCronField(expr: string, value: number): boolean {
-  if (expr === '*') return true
-
-  // Handle step values: */N
-  if (expr.startsWith('*/')) {
-    const step = parseInt(expr.slice(2), 10)
-    return step > 0 && value % step === 0
-  }
-
-  // Handle comma-separated values
-  const parts = expr.split(',')
-  for (const part of parts) {
-    // Handle ranges: N-M
-    if (part.includes('-')) {
-      const [start, end] = part.split('-').map(Number)
-      if (value >= start && value <= end) return true
-    } else {
-      if (parseInt(part, 10) === value) return true
-    }
-  }
-
-  return false
 }

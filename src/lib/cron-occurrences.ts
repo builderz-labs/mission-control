@@ -35,6 +35,7 @@ function parseToken(token: string, min: number, max: number): { any: boolean; va
     if (!section) continue
 
     const [rangePart, stepPart] = section.split('/')
+    if (!rangePart) continue
     const step = stepPart ? Number(stepPart) : 1
     if (!Number.isFinite(step) || step <= 0) continue
 
@@ -48,8 +49,8 @@ function parseToken(token: string, min: number, max: number): { any: boolean; va
       const from = Number(fromRaw)
       const to = Number(toRaw)
       if (!Number.isFinite(from) || !Number.isFinite(to)) continue
-      const start = Math.max(min, Math.min(max, from))
-      const end = Math.max(min, Math.min(max, to))
+      const start = Math.max(min, from)
+      const end = Math.min(max, to)
       for (let i = start; i <= end; i += step) valueSet.add(i)
       continue
     }
@@ -80,18 +81,36 @@ function parseCron(raw: string): ParsedCron | null {
     hour: parseField(parts[1], 0, 23),
     dayOfMonth: parseField(parts[2], 1, 31),
     month: parseField(parts[3], 1, 12),
-    dayOfWeek: parseField(parts[4], 0, 6),
+    // Cron accepts both 0 and 7 for Sunday; Date#getDay() only returns 0.
+    dayOfWeek: parseField(parts[4], 0, 7),
   }
 }
 
 function matchesDay(parsed: ParsedCron, date: Date): boolean {
   const dayOfMonthMatches = parsed.dayOfMonth.matches(date.getDate())
-  const dayOfWeekMatches = parsed.dayOfWeek.matches(date.getDay())
+  const weekday = date.getDay()
+  const dayOfWeekMatches =
+    parsed.dayOfWeek.matches(weekday) || (weekday === 0 && parsed.dayOfWeek.matches(7))
 
   if (parsed.dayOfMonth.any && parsed.dayOfWeek.any) return true
   if (parsed.dayOfMonth.any) return dayOfWeekMatches
   if (parsed.dayOfWeek.any) return dayOfMonthMatches
   return dayOfMonthMatches || dayOfWeekMatches
+}
+
+function matchesCron(parsed: ParsedCron, date: Date): boolean {
+  return (
+    parsed.month.matches(date.getMonth() + 1) &&
+    matchesDay(parsed, date) &&
+    parsed.hour.matches(date.getHours()) &&
+    parsed.minute.matches(date.getMinutes())
+  )
+}
+
+/** Check if a cron expression matches the local-time minute that contains `date`. */
+export function isCronMatch(schedule: string, date: Date): boolean {
+  const parsed = parseCron(schedule)
+  return parsed !== null && matchesCron(parsed, date)
 }
 
 export function buildDayKey(date: Date): string {
@@ -121,12 +140,7 @@ export function getCronOccurrences(
   }
 
   while (cursor.getTime() < rangeEndMs && occurrences.length < max) {
-    if (
-      parsed.month.matches(cursor.getMonth() + 1) &&
-      matchesDay(parsed, cursor) &&
-      parsed.hour.matches(cursor.getHours()) &&
-      parsed.minute.matches(cursor.getMinutes())
-    ) {
+    if (matchesCron(parsed, cursor)) {
       occurrences.push({
         atMs: cursor.getTime(),
         dayKey: buildDayKey(cursor),
