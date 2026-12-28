@@ -32,8 +32,8 @@
     "postinstall": "node -e \"try{require('better-sqlite3')}catch(e){if(e.code==='ERR_DLOPEN_FAILED'||/NODE_MODULE_VERSION/.test(e.message)){console.error('\\n\u26a0  better-sqlite3 compiled for wrong Node version. Run: pnpm rebuild better-sqlite3\\n');process.exit(1)}}\""
   },
   "dependencies": {
-    "@radix-ui/react-slot": "^1.5.3",
-    "@scalar/api-reference-react": "^0.9.104",
+    "@radix-ui/react-slot": "^1.5.4",
+    "@scalar/api-reference-react": "^0.9.107",
     "@tailwindcss/postcss": "^4.3.5",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-web-links": "^0.12.0",
@@ -44,7 +44,7 @@
     "eslint": "^10.17.0",
     "eslint-config-next": "^16.5.3",
     "next": "^16.5.3",
-    "next-intl": "^4.17.2",
+    "next-intl": "^4.17.4",
     "next-themes": "^0.4.6",
     "node-pty": "^1.1.0",
     "pino": "^10.4.0",
@@ -64,14 +64,14 @@
     "zustand": "^5.1.0"
   },
   "devDependencies": {
-    "@playwright/test": "^1.66.0",
+    "@playwright/test": "^1.66.1",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",
     "@types/better-sqlite3": "^9.6.0",
     "@types/mdast": "^4.0.4",
     "@types/node": "^26.6.12",
-    "@types/react": "^19.3.3",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^6.3.1",
@@ -80,7 +80,7 @@
     "jsdom": "^31.3.0",
     "pino-pretty": "^13.2.0",
     "unified": "^11.0.5",
-    "vite": "^8.4.2",
+    "vite": "^8.4.4",
     "vite-tsconfig-paths": "^6.1.1",
     "vitest": "^5.1.2"
   },
