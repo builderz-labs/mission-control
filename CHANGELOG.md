@@ -6,13 +6,22 @@ All notable changes to Mission Control are documented in this file.
 
 ## [Unreleased]
 
+---
+
+## [3.0.0] - 2026-12-28
+
+This security release completes the confinement of agent-scoped API keys and strict workspaces, and fixes header authentication that could be forged. It is a major version because of the breaking changes listed below. Self-hosted operators should upgrade promptly.
+
 ### Security
-- Agent-scoped, non-admin API keys (`mca_...`) are now confined to their own agent. Event streams, runs, sessions, transcripts, messages, notifications, activity, usage, search and task reads return only the calling agent's data. Workspace memory, docs, project details and workspace totals stay shared by the agents of a workspace, and agents can still create tasks for and message each other. Execution approvals, spawning, host sessions, terminals, gateways, nodes, skills, channels, integrations, pipelines, workflows, projects, alerts and quality reviews are refused.
+- Agent-scoped, non-admin API keys (`mca_...`) are now confined to their own agent. Event streams, runs, sessions, transcripts, messages, notifications, activity, usage, search and task reads return only the calling agent's data. Workspace memory, docs, project details and workspace totals stay shared by the agents of a workspace, and agents can still create tasks for and message each other. Execution approvals, spawning, host sessions, terminals, gateways, nodes, skills, channels, integrations, pipelines, workflows, projects, alerts and quality reviews are refused (#1059).
 - Agent keys can no longer change `session_key`, `config`, `gateway_config` or `runtime_type` on their own record, set dispatch options in task metadata (tools, budget, working directory, target session), or create tasks that are already done.
 - A new test fails when an API handler has no declared policy for agent keys.
 - Strict workspaces can no longer reach tenant and OS user administration, workspace creation, access requests, runtime docs, settings, key rotation, skills, channels, execution approvals, security scans or debug routes, or lift their own isolation.
 - `/api/status` no longer returns host process command lines to agent keys or strict workspaces.
 - `/api/settings` no longer lists, changes or resets the API key hash. Use key rotation.
+- `next` and `eslint-config-next` are bumped from 16.5.1 to 16.5.3, and `ws` from 8.23.2 to 8.23.4. This covers the December 2026 Next.js advisories fixed in 16.5.2, including the proxy authorization bypass through duplicate query parameters (GHSA-v3w4-h9c5-whmh) and the unauthenticated HEAD denial of service on streaming route handlers (GHSA-88fg-wmqf-r2vf), and the `ws` remote denial-of-service issues (GHSA-8862-65x6-997w) (#1062).
+- `/api/index`, `/api/schedule-parse`, `/api/openclaw/version` and `/api/releases/check` now validate the caller with `requireRole(request, 'viewer')`. Before, a forged session cookie or key-shaped value passed the proxy's presence check and reached these handlers (#1062).
+- The pinned Hermes installer now runs with `--skip-computer-use`, so it no longer downloads and runs the unpinned cua-driver installer from a moving branch, and the whole install stays covered by the SHA-256 pin. The OpenClaw installer URL, which no longer resolved, now points to `https://openclaw.ai/install.sh`, and its non-interactive flag is corrected to `--no-onboard` (#960).
 
 ### Breaking changes
 - Header authentication (`MC_PROXY_AUTH_HEADER`) now requires `MC_PROXY_HEADER_SECRET`. The proxy must overwrite the `X-Mission-Control-Proxy-Secret` request header with that value. `MC_PROXY_AUTH_TRUSTED_IPS` is no longer used: it relied on headers a client can set. Without the secret, header authentication is off and users sign in normally.
@@ -20,6 +29,32 @@ All notable changes to Mission Control are documented in this file.
 - An agent key can no longer reassign a task that has dispatch settings, which includes any task the dispatcher has already run.
 - For agent keys, `payload.agentId` in `/api/adapters` must be the agent's name.
 - Automations that use an agent key for the refused functions above need an admin-scoped key or the global key.
+
+### Maintenance
+- Dependency and GitHub Actions updates (#1050, #1051, #1058).
+- The star-history chart refresh opens a pull request instead of pushing to `main` (#1060).
+
+### Added
+- Swiss, a light neobrutalist theme, is now the default theme. All existing themes stay selectable in the theme picker, and light themes no longer flash dark before hydration (#987).
+- Ukrainian (`uk`) is available as a UI language (#1048).
+- Workspace-relative file paths in task comments link to the memory browser, and `/memory?path=<relative-path>` opens a file directly (#961).
+- The MiniMax catalog offers MiniMax-M3.1-Flash first, followed by MiniMax-M4 and MiniMax-M3. The existing `minimax` alias stays bound to M3, and M2.7 remains available for saved configurations (#1002).
+
+### Fixed
+- Direct MiniMax dispatch resolves catalog aliases to API model IDs instead of sending the alias as the model name, and keeps explicit legacy IDs and custom MiniMax model IDs working (#1002).
+- Tasks that Aegis marks as blocked move to `awaiting_owner` with the reason, instead of being requeued (#1056).
+- Local Claude and Codex CLI sessions are responsive and inspectable: unchanged transcript summaries are cached, Codex completion and abort events are honored, conversation names and activity timestamps are readable, and sidebar session rows open their conversation (#993).
+- The Ukrainian `securityAudit.statusPassed` label reads "пройдено" ("passed") instead of "пропущено" ("skipped") (#1063).
+- `/api/v1/runs/stream` removes its event-bus listener and heartbeat when the stream is cancelled (#1062).
+
+### Changed
+- Database migration `056_workspace_composite_indexes` adds composite indexes for workspace-scoped task, activity, message, run and notification queries. It is applied automatically on startup (#1062).
+
+### Maintenance
+- Toolchain upgrades: ESLint 10, Vitest 5, jsdom 31, `@types/better-sqlite3` 9 and `@testing-library/jest-dom` 8. TypeScript stays at 5.9.3 (#1064).
+- The Docker base image moves from `node:24.23.0-slim` to `node:24.24.0-slim` (#1065).
+- `.dockerignore` excludes `coverage`, `tests`, `*.tsbuildinfo`, `playwright-report` and `test-results` from the build context (#1062).
+- Dependency and GitHub Actions updates (#1055, #1066, #1067).
 
 ---
 
