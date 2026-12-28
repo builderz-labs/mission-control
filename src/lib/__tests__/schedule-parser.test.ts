@@ -219,6 +219,46 @@ describe('isCronDue', () => {
     expect(isCronDue('0 9-17 * * *', t9, 0)).toBe(true)
     expect(isCronDue('0 9-17 * * *', t18, 0)).toBe(false)
   })
+
+  it('handles stepped ranges', () => {
+    const at = (hour: number) => new Date(2026, 2, 2, hour, 0).getTime()
+    expect(isCronDue('0 9-17/2 * * *', at(9), 0)).toBe(true)
+    expect(isCronDue('0 9-17/2 * * *', at(10), 0)).toBe(false)
+    expect(isCronDue('0 9-17/2 * * *', at(11), 0)).toBe(true)
+    expect(isCronDue('0 9-17/2 * * *', at(19), 0)).toBe(false)
+  })
+
+  it('honors the day-of-month field', () => {
+    const mar1 = new Date(2026, 2, 1, 9, 0).getTime()
+    const mar2 = new Date(2026, 2, 2, 9, 0).getTime()
+    expect(isCronDue('0 9 1 * *', mar1, 0)).toBe(true)
+    expect(isCronDue('0 9 1 * *', mar2, 0)).toBe(false)
+  })
+
+  it('honors the month field', () => {
+    const jan1 = new Date(2026, 0, 1, 9, 0).getTime()
+    const feb1 = new Date(2026, 1, 1, 9, 0).getTime()
+    const apr1 = new Date(2026, 3, 1, 9, 0).getTime()
+    expect(isCronDue('0 9 1 1,4,7,10 *', jan1, 0)).toBe(true)
+    expect(isCronDue('0 9 1 1,4,7,10 *', feb1, 0)).toBe(false)
+    expect(isCronDue('0 9 1 1,4,7,10 *', apr1, 0)).toBe(true)
+  })
+
+  it('fires on either day when day-of-month and day-of-week are both set', () => {
+    const sun1 = new Date(2026, 2, 1, 9, 0).getTime()
+    const mon2 = new Date(2026, 2, 2, 9, 0).getTime()
+    const tue3 = new Date(2026, 2, 3, 9, 0).getTime()
+    expect(isCronDue('0 9 1 * 1', sun1, 0)).toBe(true)
+    expect(isCronDue('0 9 1 * 1', mon2, 0)).toBe(true)
+    expect(isCronDue('0 9 1 * 1', tue3, 0)).toBe(false)
+  })
+
+  it('accepts 7 as Sunday', () => {
+    const sunday = new Date(2026, 2, 1, 9, 0).getTime()
+    const monday = new Date(2026, 2, 2, 9, 0).getTime()
+    expect(isCronDue('0 9 * * 7', sunday, 0)).toBe(true)
+    expect(isCronDue('0 9 * * 7', monday, 0)).toBe(false)
+  })
 })
 
 describe('weekday / weekend schedules', () => {
