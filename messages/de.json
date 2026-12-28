@@ -272,6 +272,7 @@
     "eventsAppearLocal": "Ereignisse erscheinen, wenn Sie Aufgaben erstellen oder Agenten aktualisiert werden",
     "eventsStreamGateway": "Ereignisse werden hier vom Gateway und der lokalen Datenbank gestreamt",
     "activeSessions": "Aktive Sitzungen",
+    "openConversation": "Unterhaltung und Arbeitsdetails öffnen",
     "noActiveSessions": "Keine aktiven Sitzungen",
     "activeSession": "Aktiv",
     "idleSession": "Inaktiv"
@@ -946,6 +947,9 @@
   },
   "sessionDetails": {
     "title": "Sitzungsverwaltung",
+    "viewDetails": "Details ansehen →",
+    "ageAgo": "vor {age}",
+    "openConversation": "Unterhaltung und Arbeitsdetails öffnen",
     "subtitle": "Aktive Agenten-Sitzungen überwachen und verwalten",
     "filter": "Filter",
     "filterAll": "Alle Sitzungen",
@@ -1570,6 +1574,7 @@
     "saving": "Speichern...",
     "cancel": "Abbrechen",
     "selectFilePrompt": "Datei zum Anzeigen auswählen",
+    "loadFileError": "Datei konnte nicht geöffnet werden",
     "orSwitchView": "oder zur Gesundheits-/Pipeline-Ansicht wechseln",
     "schemaWarnings": "Schema-Warnungen:",
     "editPlaceholder": "Dateiinhalt bearbeiten...",

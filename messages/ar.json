@@ -272,6 +272,7 @@
     "eventsAppearLocal": "تظهر الأحداث عند إنشاء المهام أو تحديث الوكلاء",
     "eventsStreamGateway": "يتم بث الأحداث هنا من البوابة وقاعدة البيانات المحلية",
     "activeSessions": "الجلسات النشطة",
+    "openConversation": "فتح المحادثة وتفاصيل العمل",
     "noActiveSessions": "لا توجد جلسات نشطة",
     "activeSession": "نشطة",
     "idleSession": "خاملة"
@@ -946,6 +947,9 @@
   },
   "sessionDetails": {
     "title": "إدارة الجلسات",
+    "viewDetails": "عرض التفاصيل ←",
+    "ageAgo": "منذ {age}",
+    "openConversation": "فتح المحادثة وتفاصيل العمل",
     "subtitle": "مراقبة وإدارة جلسات العوامل النشطة",
     "filter": "تصفية",
     "filterAll": "جميع الجلسات",
@@ -1570,6 +1574,7 @@
     "saving": "جارٍ الحفظ...",
     "cancel": "إلغاء",
     "selectFilePrompt": "اختر ملفًا للعرض",
+    "loadFileError": "تعذر فتح الملف",
     "orSwitchView": "أو التبديل إلى عرض الصحة / المسار",
     "schemaWarnings": "تحذيرات المخطط:",
     "editPlaceholder": "تعديل محتوى الملف...",

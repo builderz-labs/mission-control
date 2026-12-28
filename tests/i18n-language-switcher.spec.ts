@@ -31,14 +31,14 @@ test.describe('i18n Language Switcher', () => {
     await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible()
   })
 
-  test('language switcher shows all 11 languages', async ({ page }) => {
+  test('language switcher shows all 12 languages', async ({ page }) => {
     await page.goto('/login')
 
     const select = page.getByLabel('Language')
     await expect(select).toBeVisible()
 
     const options = await select.locator('option').allTextContents()
-    expect(options).toHaveLength(11)
+    expect(options).toHaveLength(12)
     expect(options).toContain('English')
     expect(options).toContain('中文')
     expect(options).toContain('中文（台灣）')
@@ -50,6 +50,16 @@ test.describe('i18n Language Switcher', () => {
     expect(options).toContain('Português')
     expect(options).toContain('Русский')
     expect(options).toContain('العربية')
+    expect(options).toContain('Українська')
+  })
+
+  test('Ukrainian locale renders the login screen', async ({ page }) => {
+    await page.goto('/login')
+    await switchLocale(page, 'uk')
+
+    await expect(page.locator('html')).toHaveAttribute('lang', 'uk')
+    await expect(page.getByText('Увійдіть, щоб продовжити')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Увійти', exact: true })).toBeVisible()
   })
 
   test('Chinese locale renders Chinese translations', async ({ page }) => {

@@ -703,6 +703,8 @@ function classifyDirectModel(task: DispatchableTask): string {
     try {
       const cfg = JSON.parse(task.agent_config)
       if (typeof cfg.dispatchModel === 'string' && cfg.dispatchModel) {
+        // Preserve the direct provider prefix for custom MiniMax model IDs.
+        if (/^minimax\//i.test(cfg.dispatchModel)) return cfg.dispatchModel
         return normalizeDispatchModel(cfg.dispatchModel)
       }
     } catch { /* ignore */ }
@@ -873,7 +875,7 @@ export function pickProvider(model: string): DirectProvider {
   const m = model.toLowerCase()
   if (m.startsWith('openai/') || m.startsWith('gpt-') || m.startsWith('o1-') || m.startsWith('o3-')) return 'openai'
   if (m.startsWith('local/') || m.startsWith('ollama/') || m.startsWith('lmstudio/') || m.startsWith('litellm/')) return 'local'
-  if (m.startsWith('minimax/')) return 'minimax'
+  if (m.startsWith('minimax/') || m.startsWith('minimax-')) return 'minimax'
   return 'anthropic'
 }
 
@@ -1286,7 +1288,8 @@ async function callMiniMaxDirectly(
   if (!apiKey) throw new Error('MINIMAX_API_KEY not set — cannot dispatch to MiniMax without gateway')
 
   const { baseUrl, protocol } = resolveMiniMaxEndpoint()
-  const modelId = stripProviderPrefix(model)
+  const alias = getModelByAlias(model)
+  const modelId = alias?.provider === 'minimax' ? getDispatchModelId(alias) : stripProviderPrefix(model)
   if (protocol === 'anthropic') {
     return callMiniMaxAnthropicCompatible(task, prompt, baseUrl, apiKey, modelId)
   }
@@ -1444,7 +1447,7 @@ function buildReviewPrompt(task: ReviewableTask): string {
     '',
     '## Instructions',
     'Evaluate whether the agent\'s response adequately addresses the task.',
-    'Respond with EXACTLY one of these two formats:',
+    'Respond with EXACTLY one of these three formats:',
     '',
     'If the work is acceptable:',
     'VERDICT: APPROVED',
@@ -1453,16 +1456,25 @@ function buildReviewPrompt(task: ReviewableTask): string {
     'If the work needs improvement:',
     'VERDICT: REJECTED',
     'NOTES: <specific issues that need to be fixed>',
+    '',
+    'If the work cannot proceed until something outside the agent\'s control changes (missing access, credentials, an unavailable tool, a human decision):',
+    'VERDICT: BLOCKED',
+    'NOTES: <what is missing and who must provide it>',
   )
 
   return lines.join('\n')
 }
 
-function parseReviewVerdict(text: string): { status: 'approved' | 'rejected'; notes: string } {
+export function parseReviewVerdict(text: string): { status: 'approved' | 'rejected' | 'blocked'; notes: string } {
   const upper = text.toUpperCase()
-  const status = upper.includes('VERDICT: APPROVED') ? 'approved' as const : 'rejected' as const
+  const status: 'approved' | 'rejected' | 'blocked' = upper.includes('VERDICT: APPROVED')
+    ? 'approved'
+    : upper.includes('VERDICT: BLOCKED') ? 'blocked' : 'rejected'
   const notesMatch = text.match(/NOTES:\s*(.+)/i)
-  const notes = notesMatch?.[1]?.trim().substring(0, 2000) || (status === 'approved' ? 'Quality check passed' : 'Quality check failed')
+  const defaultNotes = status === 'approved'
+    ? 'Quality check passed'
+    : status === 'blocked' ? 'Blocked on an external prerequisite' : 'Quality check failed'
+  const notes = notesMatch?.[1]?.trim().substring(0, 2000) || defaultNotes
   return { status, notes }
 }
 
@@ -1547,11 +1559,13 @@ export async function runAegisReviews(): Promise<{ ok: boolean; message: string 
 
       const verdict = parseReviewVerdict(agentResponse.text)
 
-      // Insert quality review record
-      db.prepare(`
-        INSERT INTO quality_reviews (task_id, reviewer, status, notes, workspace_id)
-        VALUES (?, 'aegis', ?, ?, ?)
-      `).run(task.id, verdict.status, verdict.notes, task.workspace_id)
+      // Insert quality review record (approved|rejected only; blocked is not a quality verdict)
+      if (verdict.status !== 'blocked') {
+        db.prepare(`
+          INSERT INTO quality_reviews (task_id, reviewer, status, notes, workspace_id)
+          VALUES (?, 'aegis', ?, ?, ?)
+        `).run(task.id, verdict.status, verdict.notes, task.workspace_id)
+      }
 
       if (verdict.status === 'approved') {
         db.prepare('UPDATE tasks SET status = ?, updated_at = ? WHERE id = ? AND workspace_id = ?')
@@ -1564,6 +1578,28 @@ export async function runAegisReviews(): Promise<{ ok: boolean; message: string 
           workspace_id: task.workspace_id,
         })
         syncAndEscalateIfFailed(task, 'done')
+      } else if (verdict.status === 'blocked') {
+        // Blocked on something outside the agent's control: park for the owner.
+        // Not redispatched to the worker; dispatch_attempts is not changed (not a quality failure).
+        const now = Math.floor(Date.now() / 1000)
+        const blockedError = `Aegis blocked: ${verdict.notes}`
+        db.prepare('UPDATE tasks SET status = ?, error_message = ?, updated_at = ? WHERE id = ? AND workspace_id = ?')
+          .run('awaiting_owner', blockedError, now, task.id, task.workspace_id)
+
+        eventBus.broadcast('task.status_changed', {
+          id: task.id,
+          status: 'awaiting_owner',
+          previous_status: 'quality_review',
+          error_message: blockedError,
+          reason: 'aegis_blocked',
+          workspace_id: task.workspace_id,
+        })
+        syncAndEscalateIfFailed(task, 'awaiting_owner')
+
+        db.prepare(`
+          INSERT INTO comments (task_id, author, content, created_at, workspace_id)
+          VALUES (?, 'aegis', ?, ?, ?)
+        `).run(task.id, `Quality Review Blocked:\n${verdict.notes}\nThis task will not be redispatched until an admin moves it back to assigned.`, now, task.workspace_id)
       } else {
         // Rejected: check dispatch_attempts to decide next status
         const now = Math.floor(Date.now() / 1000)
@@ -1641,11 +1677,12 @@ export async function runAegisReviews(): Promise<{ ok: boolean; message: string 
 
   const approved = results.filter(r => r.verdict === 'approved').length
   const rejected = results.filter(r => r.verdict === 'rejected').length
+  const blocked = results.filter(r => r.verdict === 'blocked').length
   const errors = results.filter(r => r.verdict === 'error').length
 
   return {
     ok: errors === 0,
-    message: `Reviewed ${tasks.length}: ${approved} approved, ${rejected} rejected${errors ? `, ${errors} error(s)` : ''}`,
+    message: `Reviewed ${tasks.length}: ${approved} approved, ${rejected} rejected${blocked ? `, ${blocked} blocked` : ''}${errors ? `, ${errors} error(s)` : ''}`,
   }
 }
 

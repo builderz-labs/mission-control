@@ -272,6 +272,7 @@
     "eventsAppearLocal": "建立任務或代理更新時，事件會在此顯示",
     "eventsStreamGateway": "事件從閘道器和本地資料庫流式傳輸到此處",
     "activeSessions": "活躍會話",
+    "openConversation": "開啟對話與工作詳情",
     "noActiveSessions": "無活躍會話",
     "activeSession": "活躍",
     "idleSession": "空閒"
@@ -946,6 +947,9 @@
   },
   "sessionDetails": {
     "title": "會話管理",
+    "viewDetails": "查看詳情 →",
+    "ageAgo": "{age}前",
+    "openConversation": "開啟對話與工作詳情",
     "subtitle": "監控和管理活動的代理會話",
     "filter": "篩選",
     "filterAll": "全部會話",
@@ -1570,6 +1574,7 @@
     "saving": "儲存中...",
     "cancel": "取消",
     "selectFilePrompt": "選擇檔案以檢視",
+    "loadFileError": "無法開啟檔案",
     "orSwitchView": "或切換到健康/流程檢視",
     "schemaWarnings": "模式警告：",
     "editPlaceholder": "編輯檔案內容...",

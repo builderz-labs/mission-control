@@ -272,6 +272,7 @@
     "eventsAppearLocal": "Les événements apparaissent lorsque vous créez des tâches ou que les agents se mettent à jour",
     "eventsStreamGateway": "Les événements sont diffusés ici depuis la passerelle et la base de données locale",
     "activeSessions": "Sessions actives",
+    "openConversation": "Ouvrir la conversation et les détails du travail",
     "noActiveSessions": "Aucune session active",
     "activeSession": "Active",
     "idleSession": "Inactive"
@@ -946,6 +947,9 @@
   },
   "sessionDetails": {
     "title": "Gestion des sessions",
+    "viewDetails": "Voir les détails →",
+    "ageAgo": "il y a {age}",
+    "openConversation": "Ouvrir la conversation et les détails du travail",
     "subtitle": "Surveiller et gérer les sessions d'agents actives",
     "filter": "Filtrer",
     "filterAll": "Toutes les sessions",
@@ -1570,6 +1574,7 @@
     "saving": "enregistrement...",
     "cancel": "annuler",
     "selectFilePrompt": "sélectionner un fichier pour afficher",
+    "loadFileError": "impossible d'ouvrir le fichier",
     "orSwitchView": "ou basculer vers la vue santé / pipeline",
     "schemaWarnings": "Avertissements de schéma :",
     "editPlaceholder": "Modifier le contenu du fichier...",
