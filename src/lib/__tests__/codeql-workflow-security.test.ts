@@ -9,10 +9,15 @@ describe('CodeQL workflow security contract', () => {
       'utf8',
     )
 
-    expect(source).toContain('pull_request:')
-    expect(source).toContain('push:')
-    expect(source).toContain('schedule:')
-    expect(source).toContain('workflow_dispatch:')
+    const triggers = source.match(/^on:\n(?:[ \t].*\n|\n)*/m)?.[0].trimEnd()
+    expect(triggers).toBe([
+      'on:',
+      '  pull_request:',
+      '    branches: [main]',
+      '  push:',
+      '    branches: [main]',
+      '  workflow_dispatch:',
+    ].join('\n'))
     expect(source).toContain('contents: read')
     expect(source).toContain('actions: read')
     expect(source).toContain('security-events: write')
