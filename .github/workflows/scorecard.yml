@@ -3,8 +3,6 @@ name: OpenSSF Scorecard
 on:
   push:
     branches: [main]
-  schedule:
-    - cron: '17 2 * * 6'
 
 concurrency:
   group: scorecard-${{ github.ref }}

@@ -5,8 +5,6 @@ on:
     branches: [main]
   push:
     branches: [main]
-  schedule:
-    - cron: '23 4 * * 1'
   workflow_dispatch:
 
 concurrency:
