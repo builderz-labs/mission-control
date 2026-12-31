@@ -9,9 +9,8 @@ describe('OpenSSF Scorecard workflow security contract', () => {
       'utf8',
     )
 
-    expect(source).toContain('push:')
-    expect(source).toContain('schedule:')
-    expect(source).not.toContain('pull_request:')
+    const triggers = source.match(/^on:\n(?:[ \t].*\n|\n)*/m)?.[0].trimEnd()
+    expect(triggers).toBe('on:\n  push:\n    branches: [main]')
     expect(source).toContain('actions: read')
     expect(source).toContain('checks: read')
     expect(source).toContain('contents: read')

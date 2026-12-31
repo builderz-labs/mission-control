@@ -6,8 +6,6 @@ name: Star Chart
 # a pull request instead of pushing directly to main.
 
 on:
-  schedule:
-    - cron: "17 5 * * 1"
   workflow_dispatch:
 
 permissions:
