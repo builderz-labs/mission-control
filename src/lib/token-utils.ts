@@ -14,13 +14,13 @@ export function detectProvider(model: string): string {
 export function generateCsvContent(data: Array<Record<string, unknown>>, columns: string[]): string {
   const escapeField = (value: unknown): string => {
     const str = String(value ?? '')
-    if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+    if (str.includes(',') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
       return `"${str.replace(/"/g, '""')}"`
     }
     return str
   }
 
-  const rows: string[] = [columns.join(',')]
+  const rows: string[] = [columns.map(escapeField).join(',')]
   for (const row of data) {
     rows.push(columns.map(col => escapeField(row[col])).join(','))
   }
