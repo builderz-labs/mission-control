@@ -83,6 +83,7 @@ const UNGUARDED: Record<string, string> = {
   'GET releases/check': PUBLIC,
   'GET schedule-parse': PUBLIC,
   'GET sessions/transcript': 'guarded in src/lib/session-transcript-route.ts',
+  'GET settings/general': 'single non-sensitive navigation preference; no per-agent data',
   'GET setup': PUBLIC,
   'POST setup': PUBLIC,
   'GET skills': CATALOG,

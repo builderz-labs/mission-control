@@ -6519,6 +6519,39 @@
         }
       }
     },
+    "/api/settings/general": {
+      "get": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Get non-sensitive general settings for navigation",
+        "description": "Returns an allowlisted payload with the navigation promo-link preference for any signed-in viewer. Unavailable in strict workspaces.",
+        "operationId": "getGeneralSettings",
+        "responses": {
+          "200": {
+            "description": "General settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "show_promo_links": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
     "/api/skills": {
       "delete": {
         "tags": [
