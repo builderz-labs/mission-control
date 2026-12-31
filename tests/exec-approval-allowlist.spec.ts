@@ -60,6 +60,23 @@ test.describe('Exec Approval Allowlist API', () => {
   })
 
   test('PUT save-allowlist with stale hash returns 409', async ({ request }) => {
+    // Write once with the current hash so the allowlist file exists and a stale hash can conflict
+    const getRes = await request.get('/api/exec-approvals?action=allowlist', {
+      headers: API_KEY_HEADER,
+    })
+    expect(getRes.status()).toBe(200)
+    const current = await getRes.json()
+    const seedAgent = `e2e-conflict-seed-${Date.now()}`
+    const seedRes = await request.put('/api/exec-approvals', {
+      headers: API_KEY_HEADER,
+      data: {
+        agents: { [seedAgent]: [{ pattern: 'echo *' }] },
+        hash: current.hash,
+      },
+    })
+    expect(seedRes.status()).toBe(200)
+    const seeded = await seedRes.json()
+
     const res = await request.put('/api/exec-approvals', {
       headers: API_KEY_HEADER,
       data: {
@@ -67,27 +84,26 @@ test.describe('Exec Approval Allowlist API', () => {
         hash: 'stale-hash-value-that-does-not-match',
       },
     })
-    // 409 if the file exists and hash mismatches; 200 if file doesn't exist (no conflict possible)
-    if (res.status() === 409) {
-      const body = await res.json()
-      expect(body.code).toBe('CONFLICT')
-    } else {
-      // File didn't exist, so no conflict — clean up
-      expect(res.status()).toBe(200)
-      const body = await res.json()
-      // Re-read and clean up the test entry
-      const getRes = await request.get('/api/exec-approvals?action=allowlist', {
-        headers: API_KEY_HEADER,
-      })
-      const current = await getRes.json()
-      await request.put('/api/exec-approvals', {
-        headers: API_KEY_HEADER,
-        data: {
-          agents: { 'conflict-agent': [] },
-          hash: current.hash,
-        },
-      })
-    }
+    expect(res.status()).toBe(409)
+    const body = await res.json()
+    expect(body.code).toBe('CONFLICT')
+
+    // The rejected write must leave the allowlist file untouched
+    const verifyRes = await request.get('/api/exec-approvals?action=allowlist', {
+      headers: API_KEY_HEADER,
+    })
+    expect(verifyRes.status()).toBe(200)
+    const verifyBody = await verifyRes.json()
+    expect(verifyBody.hash).toBe(seeded.hash)
+
+    // Clean up the seed entry
+    await request.put('/api/exec-approvals', {
+      headers: API_KEY_HEADER,
+      data: {
+        agents: { [seedAgent]: [] },
+        hash: verifyBody.hash,
+      },
+    })
   })
 
   test('PUT save-allowlist rejects missing agents field', async ({ request }) => {
