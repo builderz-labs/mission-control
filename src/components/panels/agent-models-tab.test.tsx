@@ -95,3 +95,41 @@ it('requires confirmation even when keeping saved preferences after an import co
   expect(put).toHaveBeenCalledWith(expect.objectContaining({ confirm_dispatch_settings: true, write_to_gateway: false }))
   expect(screen.queryByRole('alert')).toBeNull()
 })
+
+it('keeps long selections and override guidance readable outside single-line controls', async () => {
+  const primary = 'anthropic/claude-sonnet-4-6'
+  const override = 'local/example/very-long-identifier'
+  api.mockImplementation(async (path, init) => {
+    if (path.includes('status')) return { models: MODEL_CATALOG }
+    if (init.method === 'POST') return { route: { model: override, source: 'dispatchModel', runtime: 'direct' } }
+    return {}
+  })
+  render(<ModelsTab agent={{ id: 8, config: { model: primary, dispatchModel: override } }} />)
+  expect(screen.getByLabelText('Task runtime')).toHaveDisplayValue('Default')
+  expect(screen.getByRole('combobox', { name: 'primaryModel' })).toHaveValue(primary)
+  expect(screen.getByText(primary, { selector: 'span' })).toBeVisible()
+  const input = screen.getByLabelText('Task model override')
+  expect(input).not.toHaveAttribute('placeholder')
+  expect(input).toHaveAccessibleDescription(/very-long-identifier.*Leave blank/)
+  await screen.findByText(/Source · task model override/)
+  expect(screen.queryByText(/dispatchModel/)).toBeNull()
+  fireEvent.change(input, { target: { value: '' } })
+  expect(input).toHaveAccessibleDescription('Leave blank to use the primary model or runtime default.')
+})
+
+it('shows unsupported saved runtimes and keeps other edits on picker Escape', () => {
+  api.mockImplementation(() => new Promise(() => {}))
+  render(<ModelsTab agent={{ id: 8, config: { dispatchRuntime: 'unsupported-long-runtime' } }} />)
+  const runtime = screen.getByLabelText('Task runtime')
+  expect(runtime).toHaveDisplayValue('Unsupported')
+  expect(runtime).toHaveAccessibleDescription('Unsupported runtime · unsupported-long-runtime')
+  fireEvent.change(runtime, { target: { value: 'direct' } })
+  const input = screen.getByLabelText('Task model override')
+  fireEvent.change(input, { target: { value: 'local/new' } })
+  fireEvent.keyDown(input, { key: 'Escape' })
+  fireEvent.keyDown(runtime, { key: 'Escape' })
+  expect(runtime).toHaveValue('direct')
+  expect(input).toHaveValue('local/new')
+  fireEvent.keyDown(screen.getByText('Cancel'), { key: 'Escape' })
+  expect(runtime).toHaveValue('unsupported-long-runtime')
+})

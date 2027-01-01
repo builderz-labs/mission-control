@@ -76,6 +76,10 @@ function Editor({ agent, initial }: { agent: Agent; initial: Draft }) {
   const canSave = scopedOnly || (route && (!route.blocked || route.runtime === 'external'))
   const pinned = agent.runtime_type === 'claude'
   const codex = !pinned && (dispatchRuntime === 'codex' || (dispatchRuntime === 'auto' && agent.runtime_type === 'codex'))
+  const unsupported = !pinned && !['auto', 'openclaw', 'direct', 'codex'].includes(dispatchRuntime)
+  const runtimeHint = unsupported ? `Unsupported runtime · ${dispatchRuntime}` : pinned ? 'This agent always uses Claude Code.' :
+    dispatchRuntime === 'auto' ? (agent.runtime_type ? `Agent default · ${agent.runtime_type}` : 'Automatic selection.') :
+    dispatchRuntime === 'openclaw' ? 'OpenClaw gateway' : dispatchRuntime === 'direct' ? 'Direct provider API' : 'Codex CLI'
   const choices = codex ? CODEX_MODELS.map(m => 'openai/' + m) :
     names.filter(name => pinned ? directModel(name)?.provider === 'anthropic' : dispatchRuntime !== 'direct' || directModel(name))
 
@@ -154,6 +158,8 @@ function Editor({ agent, initial }: { agent: Agent; initial: Draft }) {
     <section className="min-w-0 space-y-4 p-3 sm:p-5 text-sm [overflow-wrap:anywhere]" onKeyDown={e => {
       if (e.key === 'Escape' && !saving && (dirty || fallback)) {
         e.stopPropagation()
+        // Let native pickers consume Escape without discarding other edits.
+        if (e.target instanceof HTMLSelectElement || e.target instanceof HTMLInputElement) return
         cancel()
       }
     }}>
@@ -161,31 +167,42 @@ function Editor({ agent, initial }: { agent: Agent; initial: Draft }) {
       {conflict && <p role="alert">Local files and saved settings differ. Dispatch is paused. Check the local configuration, including tool and budget limits, before confirming these preferences.</p>}
       <fieldset disabled={saving} className="space-y-4 min-w-0">
         <label className="block">Task runtime
-          <select className={field} disabled={pinned} value={pinned ? 'claude' : dispatchRuntime}
+          <select className={field} aria-describedby={id + '-runtime'} disabled={pinned} value={pinned ? 'claude' : dispatchRuntime}
             onChange={e => change({ dispatchRuntime: e.target.value, dispatchEffort: '' })}>
-            {pinned && <option value="claude">Claude Code (pinned)</option>}
-            <option value="auto">Agent default ({agent.runtime_type || 'automatic'})</option>
-            <option value="openclaw">OpenClaw gateway</option>
+            {unsupported && <option disabled value={dispatchRuntime}>Unsupported</option>}
+            {pinned && <option value="claude">Claude Code</option>}
+            <option value="auto">Default</option>
+            <option value="openclaw">OpenClaw</option>
             <option value="direct">Direct API</option>
             <option value="codex">Codex CLI</option>
           </select>
         </label>
-        <label className="block">{t('primaryModel')}
-          <select className={field} value={primary} onChange={e => change({ primary: e.target.value })}>
-            <option value="">{t('default')}</option>
-            {primary && !names.includes(primary) && <option value={primary}>{primary}</option>}
-            {names.map(name => <option key={name}>{name}</option>)}
-          </select>
-        </label>
+        <p id={id + '-runtime'} className="-mt-2 text-sm text-muted-foreground">{runtimeHint}</p>
+        <div>
+          <label htmlFor={id + '-primary'}>{t('primaryModel')}</label>
+          <span className="relative mt-1 flex min-w-0 items-center gap-2 rounded-md border border-border bg-surface-1 px-2 py-2 text-sm text-foreground focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-primary">
+            <span aria-hidden="true" className="min-w-0 flex-1">{primary || t('default')}</span>
+            <span aria-hidden="true">⌄</span>
+            <select id={id + '-primary'} className="absolute inset-0 h-full w-full cursor-pointer opacity-0" value={primary} onChange={e => change({ primary: e.target.value })}>
+              <option value="">{t('default')}</option>
+              {primary && !names.includes(primary) && <option value={primary}>{primary}</option>}
+              {names.map(name => <option key={name}>{name}</option>)}
+            </select>
+          </span>
+        </div>
         <label className="block">Task model override
-          <input className={field} list={id} value={dispatchModel} maxLength={200} placeholder="Inherit primary or runtime default"
+          <input className={field} list={id} value={dispatchModel} maxLength={200} aria-describedby={id + '-override'}
             onChange={e => change({ dispatchModel: e.target.value.trim() })} />
           <datalist id={id}>{choices.map(name => <option key={name} value={name} />)}</datalist>
         </label>
+        <div id={id + '-override'} className="-mt-2 text-sm text-muted-foreground">
+          {dispatchModel && <p>Override · {dispatchModel}</p>}
+          <p>Leave blank to use the primary model or runtime default.</p>
+        </div>
         <label className="block">Reasoning effort
           <select className={field} value={dispatchEffort} disabled={!codex && !dispatchEffort}
             onChange={e => change({ dispatchEffort: e.target.value })}>
-            <option value="">Runtime default</option>
+            <option value="">Default</option>
             {codex && CODEX_EFFORTS.map(level => <option key={level}>{level}</option>)}
           </select>
         </label>
@@ -194,7 +211,7 @@ function Editor({ agent, initial }: { agent: Agent; initial: Draft }) {
           <h5 className="font-medium">Next standard task</h5>
           {route ? <>
             <p>{route.runtime} · {route.provider || 'Provider unknown'} · {route.model || 'Runtime default'}</p>
-            <p className="text-xs">Source · {({ dispatchModel: 'task override', primary: 'agent primary', task: 'task complexity', session: 'target session', gateway: 'gateway default', runtime: 'runtime' })[route.source]} · {route.credential} · {route.effort || 'default effort'}</p>
+            <p className="text-xs">Source · {({ dispatchModel: 'task model override', primary: 'agent primary', task: 'task complexity', session: 'target session', gateway: 'gateway default', runtime: 'runtime' })[route.source]} · {route.credential} · {route.effort || 'default effort'}</p>
             <p className={route.blocked ? 'text-amber-400' : 'text-muted-foreground'}>{route.reason}</p>
             {route.source === 'task' && <p>Priority, size and description can change this choice.</p>}
           </> : <p>{preview?.key === key ? 'Host preview unavailable. You can save primary and fallback preferences to Mission Control only.' : 'Checking route…'}</p>}
@@ -213,13 +230,14 @@ function Editor({ agent, initial }: { agent: Agent; initial: Draft }) {
         ))}
         <div className="flex flex-wrap items-end gap-2">
           <label className="min-w-0 flex-auto">{t('addFallbackModel')}
-            <input className={field} list={id + '-fallback'} value={fallback} maxLength={200}
+            <input className={field} list={id + '-fallback'} aria-describedby={fallback ? id + '-candidate' : undefined} value={fallback} maxLength={200}
               onChange={e => setFallback(e.target.value)}
               onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); add() } }} />
           </label>
           <datalist id={id + '-fallback'}>{names.map(name => <option key={name} value={name} />)}</datalist>
           <Button variant="secondary" disabled={!fallback.trim() || fallbacks.includes(fallback.trim()) || fallback.trim() === primary} onClick={add}>{t('add')}</Button>
         </div>
+        {fallback && <p id={id + '-candidate'} className="-mt-2 text-sm text-muted-foreground">Fallback · {fallback}</p>}
         {review && <p role="status">Apply to future tasks? Active runs and existing conversations stay where they are. A new runtime starts without the previous transcript. {scopedOnly ? 'Only workspace preferences will change.' : 'Changing primary or fallbacks also updates OpenClaw when configured.'}</p>}
         <div className="flex flex-wrap gap-2">
           <Button disabled={!dirty || !canSave} onClick={() => review ? save() : setReview(true)}>

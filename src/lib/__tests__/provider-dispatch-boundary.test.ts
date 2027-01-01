@@ -180,6 +180,11 @@ it('skips a stale assignment when another process changes the route before claim
     expect(fetchMock).not.toHaveBeenCalled()
     expect(db.prepare('SELECT status FROM tasks').get()).toEqual({ status: 'assigned' })
     db.prepare('UPDATE agents SET config = ?').run(JSON.stringify(state.agentConfig))
+    db.exec("UPDATE workspaces SET isolation = 'strict'")
+    await dispatchAssignedTasks()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(db.prepare('SELECT status FROM tasks').get()).toEqual({ status: 'assigned' })
+    db.exec("UPDATE workspaces SET isolation = 'shared'")
     await dispatchAssignedTasks()
     expect(fetchMock).toHaveBeenCalledTimes(1)
   } finally {
