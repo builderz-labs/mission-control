@@ -377,6 +377,30 @@ const TOOLS = [
     handler: async ({ id, ...fields }) => api('PUT', `/api/tasks/${seg(id)}`, fields),
   },
   {
+    name: 'mc_thread_inbox',
+    description: 'List your scoped threads or read a thread. Use your agent key. Poll after the returned cursor to replay updates.',
+    inputSchema: { type: 'object', properties: { thread: { type: 'integer' }, after: { type: 'integer' }, before: {type:'integer'} } },
+    handler: async ({ thread, after, before }) => {
+      const params = new URLSearchParams();
+      if (thread) params.set('thread', String(thread));
+      if (after) params.set('after', String(after));
+      if (before) params.set('before', String(before));
+      return api('GET', '/api/chat/threads?' + params);
+    },
+  },
+  {
+    name: 'mc_thread_read',
+    description: 'Acknowledge receipt for the turn IDs and cursor actually read.',
+    inputSchema: { type:'object', properties:{thread:{type:'integer'},ids:{type:'array',items:{type:'integer'}},cursor:{type:'integer'}}, required:['thread','ids','cursor'] },
+    handler: async ({thread,ids,cursor}) => api('POST','/api/chat/threads',{action:'read',thread,ids,cursor}),
+  },
+  {
+    name: 'mc_thread_reply',
+    description: 'Reply once to an addressed turn. Recipient is u<owner> or a<agent id> from the roster. A gateway handoff requires operator approval. Reuse the same UUID nonce on retry.',
+    inputSchema: { type:'object', properties:{thread:{type:'integer'},parent:{type:'integer'},recipient:{type:'string'},body:{type:'string'},nonce:{type:'string'},gateway:{type:'boolean'}}, required:['thread','parent','recipient','body','nonce'] },
+    handler: async ({thread,parent,recipient,body,nonce,gateway=false}) => api('POST','/api/chat/threads',{action:'send',thread,parent,recipient,body,nonce,gateway}),
+  },
+  {
     name: 'mc_poll_task_queue',
     description: 'Poll the task queue for an agent — returns the next available task(s) to work on',
     inputSchema: {

@@ -42,11 +42,12 @@ function resolveOwner(user: User & { agent_name: string }): SessionOwner | null 
  * let a confined agent change them (see `denyAgentIdentityChange`).
  */
 export function gatewaySessionAccess(user: User): (sessionKey: string) => boolean {
-  if (!isConfinedAgent(user)) return () => true
+  if (!isConfinedAgent(user)) return key => !key.toLowerCase().includes(':mc-thread:')
   const owner = resolveOwner(user)
   if (!owner) return () => false
 
   return (sessionKey) => {
+    if (sessionKey.toLowerCase().includes(':mc-thread:')) return false
     if (owner.sessionKey && sessionKey === owner.sessionKey) return true
     const [prefix, runtimeId] = sessionKey.split(':')
     return prefix === 'agent' && Boolean(runtimeId) && normalizeRuntimeId(runtimeId) === owner.runtimeId

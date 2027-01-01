@@ -290,11 +290,18 @@ export async function GET(request: NextRequest) {
       params.push(parseInt(since))
     }
 
-    query += ' ORDER BY created_at ASC LIMIT ? OFFSET ?'
+    const latest = searchParams.get('latest') === '1'
+    const before = Number(searchParams.get('before'))
+    if (latest && Number.isSafeInteger(before) && before > 0) {
+      query += ' AND id < ?'
+      params.push(before)
+    }
+    query += latest ? ' ORDER BY id DESC LIMIT ? OFFSET ?' : ' ORDER BY created_at ASC, id ASC LIMIT ? OFFSET ?'
     params.push(limit, offset)
 
     const messages = db.prepare(query).all(...params) as Message[]
 
+    if (latest) messages.reverse()
     const parsed = messages.map((msg) => ({
       ...msg,
       metadata: safeParseMetadata(msg.metadata),
@@ -491,6 +498,10 @@ export async function POST(request: NextRequest) {
           openclawAgentId = null
         }
 
+        if (sessionKey?.toLowerCase().includes(':mc-thread:')) {
+          sessionKey = null
+          openclawAgentId = null
+        }
         if (!sessionKey && !openclawAgentId) {
           forwardInfo.reason = 'no_active_session'
 
