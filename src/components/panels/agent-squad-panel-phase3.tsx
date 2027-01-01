@@ -403,57 +403,65 @@ function ScopedSquad() {
   return (
     <div className="min-w-0 max-w-full wrap-anywhere md:h-full md:overflow-y-auto">
       {/* Header */}
-      <div className="flex flex-wrap justify-between items-center gap-3 p-4 border-b border-border shrink-0">
+      <div className="flex flex-wrap justify-between items-center gap-2 p-2 sm:p-4 border-b border-border shrink-0">
         <div>
-          <h2 ref={heading} tabIndex={-1} className="text-xl font-bold text-foreground">{t('title')} ({agents.length})</h2>
+          <h2 ref={heading} tabIndex={-1} className="text-lg sm:text-xl font-bold text-foreground">{t('title')} ({agents.length})</h2>
           <p className="text-xs text-muted-foreground" role="status">
             {direct.checked ? `Direct connections checked ${direct.checked.toLocaleString()} · Refresh to update` : 'Direct connections unknown · Refresh to check'}
           </p>
         </div>
-        <div className="flex min-w-0 flex-wrap gap-2 [&>button]:max-w-full [&>button]:h-auto [&>button]:min-h-8 [&>button]:whitespace-normal">
-          <Button
-            onClick={() => setAutoRefresh(!autoRefresh)}
-            variant={autoRefresh ? 'success' : 'secondary'}
-            size="sm"
-          >
-            Agent list · {autoRefresh ? t('live') : t('manual')}
-          </Button>
-          <Button
-            onClick={() => syncFromConfig()}
-            disabled={syncing}
-            size="sm"
-            className="bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 hover:bg-cyan-500/30"
-          >
-            {syncing ? t('syncing') : t('syncConfig')}
-          </Button>
-          <Button
-            onClick={() => syncFromConfig('local')}
-            disabled={syncing}
-            size="sm"
-            className="bg-violet-500/20 text-violet-400 border border-violet-500/30 hover:bg-violet-500/30"
-          >
-            {t('syncLocal')}
-          </Button>
-          <Button
-            onClick={() => setShowHidden(!showHidden)}
-            variant={showHidden ? 'success' : 'secondary'}
-            size="sm"
-          >
-            {showHidden ? 'Showing hidden' : 'Show hidden'}
-          </Button>
-          <Button
-            onClick={() => setShowCreateModal(true)}
-            size="sm"
-          >
-            {t('addAgent')}
-          </Button>
+        <div className="flex min-w-0 flex-wrap items-start gap-2">
           <Button
             onClick={() => { void fetchAgents(); void direct.refresh() }}
-            variant="secondary"
+            variant="outline"
+            className="h-auto min-h-[44px] max-w-full whitespace-normal text-foreground"
             size="sm"
           >
             {t('refresh')}
           </Button>
+          <details className="min-w-0">
+            <summary className="cursor-pointer rounded-md min-h-[44px] px-2 py-2 text-xs sm:text-sm font-medium text-foreground hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring ring-inset">
+              Manage{showHidden && ' · Showing hidden'}{!autoRefresh && ' · Manual refresh'}
+            </summary>
+            <div className="flex min-w-0 flex-wrap gap-2 [&>button]:max-w-full [&>button]:h-auto [&>button]:min-h-8 [&>button]:whitespace-normal">
+              <Button
+                onClick={() => setAutoRefresh(!autoRefresh)}
+                variant={autoRefresh ? 'success' : 'secondary'}
+                size="sm"
+              >
+                Agent list · {autoRefresh ? t('live') : t('manual')}
+              </Button>
+              <Button
+                onClick={() => syncFromConfig()}
+                disabled={syncing}
+                size="sm"
+                className="bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 hover:bg-cyan-500/30"
+              >
+                {syncing ? t('syncing') : t('syncConfig')}
+              </Button>
+              <Button
+                onClick={() => syncFromConfig('local')}
+                disabled={syncing}
+                size="sm"
+                className="bg-violet-500/20 text-violet-400 border border-violet-500/30 hover:bg-violet-500/30"
+              >
+                {t('syncLocal')}
+              </Button>
+              <Button
+                onClick={() => setShowHidden(!showHidden)}
+                variant={showHidden ? 'success' : 'secondary'}
+                size="sm"
+              >
+                {showHidden ? 'Showing hidden' : 'Show hidden'}
+              </Button>
+              <Button
+                onClick={() => setShowCreateModal(true)}
+                size="sm"
+              >
+                {t('addAgent')}
+              </Button>
+            </div>
+          </details>
         </div>
       </div>
 
@@ -488,7 +496,7 @@ function ScopedSquad() {
       )}
 
       {/* Agent Grid */}
-      <div className="p-4 md:flex-1 md:overflow-y-auto">
+      <div className="p-2 sm:p-4 md:flex-1 md:overflow-y-auto">
         {agents.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-12 text-muted-foreground/50">
             <div className="w-12 h-12 rounded-full bg-surface-2 flex items-center justify-center mb-3">
@@ -511,13 +519,13 @@ function ScopedSquad() {
               return (
                 <div
                   key={agent.id}
-                  className="group relative overflow-hidden rounded-xl border border-border/70 bg-card p-4 transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-border hover:shadow-lg cursor-pointer"
+                  className="group relative overflow-hidden rounded-xl border border-border/70 bg-card p-3 sm:p-4 transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-border hover:shadow-lg cursor-pointer"
                   onClick={() => openDetails(agent)}
                 >
                   {/* Header: avatar + name + status */}
                   <div className="flex items-start justify-between mb-2">
                     <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-                      <AgentAvatar name={agent.name} size="md" />
+                      <div className="hidden sm:block"><AgentAvatar name={agent.name} size="md" /></div>
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <h3 className="min-w-0 font-semibold text-foreground">

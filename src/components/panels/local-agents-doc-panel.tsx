@@ -68,10 +68,12 @@ export function LocalAgentsDocPanel() {
   }
 
   return (
-    <div className="mt-4 mx-2 sm:mx-4 wrap-anywhere rounded-lg border border-border bg-card overflow-hidden">
+    <details className="wrap-anywhere border-b border-border bg-card/50">
+      <summary className="cursor-pointer min-h-[44px] px-2 sm:px-4 py-2 text-xs sm:text-sm font-medium text-foreground focus-visible:ring-2 focus-visible:ring-ring ring-inset">
+        {t('title')}
+      </summary>
       <div className="px-2 sm:px-4 py-3 border-b border-border flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
-          <h3 className="text-sm font-semibold text-foreground">{t('title')}</h3>
           <p className="text-2xs text-muted-foreground truncate">
             {data?.path || t('noPathFound')}
           </p>
@@ -122,6 +124,6 @@ export function LocalAgentsDocPanel() {
           )}
         </div>
       )}
-    </div>
+    </details>
   )
 }

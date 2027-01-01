@@ -249,7 +249,15 @@ function ScopedOrchestrationBar() {
   const errorCount = agents.filter(a => a.status === 'error').length
 
   return (
-    <div className="min-w-0 max-w-full wrap-anywhere border-b border-border bg-card/50">
+    <details className="min-w-0 max-w-full wrap-anywhere border-b border-border bg-card/50">
+      <summary className="cursor-pointer min-h-[44px] px-2 sm:px-4 py-2 text-xs sm:text-sm font-medium text-foreground focus-visible:ring-2 focus-visible:ring-ring ring-inset">
+        {t('tabCommand')} · {detail('toolsTab')}
+        {commandResult && (
+          <span role="status" className="ml-2 text-xs font-normal">
+            {commandResult.text}
+          </span>
+        )}
+      </summary>
       {/* Tab bar */}
       <div className="flex flex-wrap items-center gap-1 px-2 sm:px-4 pt-2">
         {(['command', 'templates', 'pipelines', 'fleet'] as const).map(tab => (
@@ -273,13 +281,6 @@ function ScopedOrchestrationBar() {
             )}
           </Button>
         ))}
-
-        {/* Result toast inline */}
-        {commandResult && (
-          <span role="status" className="ml-auto text-xs text-foreground">
-            {commandResult.text}
-          </span>
-        )}
       </div>
 
       {/* Command Tab */}
@@ -594,7 +595,7 @@ function ScopedOrchestrationBar() {
           )}
         </div>
       )}
-    </div>
+    </details>
   )
 }
 
