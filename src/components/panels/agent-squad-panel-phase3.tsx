@@ -4,8 +4,10 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
 import { Loader } from '@/components/ui/loader'
+import { useFocusTrap } from '@/lib/use-focus-trap'
 import { useSmartPoll } from '@/lib/use-smart-poll'
 import { createClientLogger } from '@/lib/client-logger'
+import { AgentStatus, useDirectConnections, type DirectConnection } from './agent-connection'
 import { AgentAvatar } from '@/components/ui/agent-avatar'
 import {
   OverviewTab,
@@ -49,55 +51,27 @@ interface SoulTemplate {
   size: number
 }
 
-const statusColors: Record<string, string> = {
-  offline: 'bg-gray-500',
-  idle: 'bg-green-500',
-  busy: 'bg-yellow-500',
-  error: 'bg-red-500',
-}
+function formatUpdated(timestamp?: number) {
+  if (!timestamp) return 'time unknown'
 
-const statusBadgeStyles: Record<string, string> = {
-  offline: 'bg-slate-500/15 text-slate-300 border-slate-500/30',
-  idle: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
-  busy: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
-  error: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
-}
+  const now = Date.now()
+  const diffMs = now - (timestamp * 1000)
+  const diffMinutes = Math.floor(diffMs / (1000 * 60))
+  const diffHours = Math.floor(diffMs / (1000 * 60 * 60))
+  const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24))
 
-const statusIcons: Record<string, string> = {
-  offline: '-',
-  idle: 'o',
-  busy: '~',
-  error: '!',
-}
+  if (diffMinutes < 1) return 'Just now'
+  if (diffMinutes < 60) return `${diffMinutes}m ago`
+  if (diffHours < 24) return `${diffHours}h ago`
+  if (diffDays < 7) return `${diffDays}d ago`
 
-const defaultCardStyle = {
-  edge: 'from-slate-400/60 to-slate-600/30',
-  glow: 'from-slate-500/10 via-transparent to-transparent',
-  dot: 'bg-slate-400',
-}
-
-const statusCardStyles: Record<string, { edge: string; glow: string; dot: string }> = {
-  offline: defaultCardStyle,
-  idle: {
-    edge: 'from-emerald-300/80 to-emerald-600/30',
-    glow: 'from-emerald-400/15 via-transparent to-transparent',
-    dot: 'bg-emerald-300',
-  },
-  busy: {
-    edge: 'from-amber-300/80 to-amber-600/30',
-    glow: 'from-amber-400/15 via-transparent to-transparent',
-    dot: 'bg-amber-300',
-  },
-  error: {
-    edge: 'from-rose-300/80 to-rose-600/30',
-    glow: 'from-rose-400/15 via-transparent to-transparent',
-    dot: 'bg-rose-300',
-  },
+  return new Date(timestamp * 1000).toLocaleDateString()
 }
 
 export function AgentSquadPanelPhase3() {
   const t = useTranslations('agentSquadPhase3')
   const { agents, setAgents } = useMissionControl()
+  const direct = useDirectConnections()
   const [loading, setLoading] = useState(agents.length === 0)
   const [error, setError] = useState<string | null>(null)
   const [selectedAgent, setSelectedAgent] = useState<Agent | null>(null)
@@ -240,9 +214,11 @@ export function AgentSquadPanelPhase3() {
             }
           : agent
       ))
+      return true
     } catch (error) {
       log.error('Failed to update agent status:', error)
       setError('Failed to update agent status')
+      return false
     }
   }
 
@@ -332,74 +308,27 @@ export function AgentSquadPanelPhase3() {
     setTimeout(() => setSyncToast(null), 5000)
   }
 
-  // Format last seen time
-  const formatLastSeen = (timestamp?: number) => {
-    if (!timestamp) return 'Never'
-    
-    const now = Date.now()
-    const diffMs = now - (timestamp * 1000)
-    const diffMinutes = Math.floor(diffMs / (1000 * 60))
-    const diffHours = Math.floor(diffMs / (1000 * 60 * 60))
-    const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24))
-
-    if (diffMinutes < 1) return 'Just now'
-    if (diffMinutes < 60) return `${diffMinutes}m ago`
-    if (diffHours < 24) return `${diffHours}h ago`
-    if (diffDays < 7) return `${diffDays}d ago`
-    
-    return new Date(timestamp * 1000).toLocaleDateString()
-  }
-
-  // Check if agent had recent heartbeat (within 30 minutes)
-  const hasRecentHeartbeat = (agent: Agent) => {
-    if (!agent.last_seen) return false
-    const thirtyMinutesAgo = Math.floor(Date.now() / 1000) - (30 * 60)
-    return agent.last_seen > thirtyMinutesAgo
-  }
-
-  // Get status distribution for summary
-  const statusCounts = agents.reduce((acc, agent) => {
-    acc[agent.status] = (acc[agent.status] || 0) + 1
-    return acc
-  }, {} as Record<string, number>)
-
   if (loading && agents.length === 0) {
     return <Loader variant="panel" label="Loading agents" />
   }
 
   return (
-    <div className="h-full flex flex-col">
+    <div className="h-full overflow-y-auto md:flex md:flex-col">
       {/* Header */}
-      <div className="flex justify-between items-center p-4 border-b border-border shrink-0">
-        <div className="flex items-center gap-4">
-          <h2 className="text-xl font-bold text-foreground">{t('title')}</h2>
-          
-          {/* Status Summary */}
-          <div className="flex gap-2 text-sm">
-            {Object.entries(statusCounts).map(([status, count]) => (
-              <div key={status} className="flex items-center gap-1">
-                <div className={`w-2 h-2 rounded-full ${statusColors[status]}`}></div>
-                <span className="text-muted-foreground">{count}</span>
-              </div>
-            ))}
-          </div>
-
-          {/* Active Heartbeats Indicator */}
-          <div className="flex items-center gap-1">
-            <div className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse"></div>
-            <span className="text-sm text-muted-foreground">
-              {t('activeHeartbeats', { count: agents.filter(hasRecentHeartbeat).length })}
-            </span>
-          </div>
+      <div className="flex flex-wrap justify-between items-center gap-3 p-4 border-b border-border shrink-0">
+        <div>
+          <h2 className="text-xl font-bold text-foreground">{t('title')} ({agents.length})</h2>
+          <p className="text-xs text-muted-foreground" role="status">
+            {direct.checked ? `Direct connections checked ${direct.checked.toLocaleString()} · Refresh to update` : 'Direct connections unknown · Refresh to check'}
+          </p>
         </div>
-        
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Button
             onClick={() => setAutoRefresh(!autoRefresh)}
             variant={autoRefresh ? 'success' : 'secondary'}
             size="sm"
           >
-            {autoRefresh ? t('live') : t('manual')}
+            Agent list · {autoRefresh ? t('live') : t('manual')}
           </Button>
           <Button
             onClick={() => syncFromConfig()}
@@ -431,7 +360,7 @@ export function AgentSquadPanelPhase3() {
             {t('addAgent')}
           </Button>
           <Button
-            onClick={fetchAgents}
+            onClick={() => { void fetchAgents(); void direct.refresh() }}
             variant="secondary"
             size="sm"
           >
@@ -463,7 +392,7 @@ export function AgentSquadPanelPhase3() {
       )}
 
       {/* Agent Grid */}
-      <div className="flex-1 p-4 overflow-y-auto">
+      <div className="p-4 md:flex-1 md:overflow-y-auto">
         {agents.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-12 text-muted-foreground/50">
             <div className="w-12 h-12 rounded-full bg-surface-2 flex items-center justify-center mb-3">
@@ -489,16 +418,19 @@ export function AgentSquadPanelPhase3() {
                   className="group relative overflow-hidden rounded-xl border border-border/70 bg-card p-4 transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-border hover:shadow-lg cursor-pointer"
                   onClick={() => setSelectedAgent(agent)}
                 >
-                  <div className={`pointer-events-none absolute inset-y-0 left-0 w-1 bg-linear-to-b ${(statusCardStyles[agent.status] || defaultCardStyle).edge}`} />
-                  {agent.hidden ? <div className="absolute top-2 right-2 text-2xs text-slate-500">hidden</div> : null}
-
                   {/* Header: avatar + name + status */}
                   <div className="flex items-start justify-between mb-2">
                     <div className="flex items-center gap-2.5 min-w-0">
                       <AgentAvatar name={agent.name} size="md" />
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
-                          <h3 className="font-semibold text-foreground truncate">{agent.name}</h3>
+                          <h3 className="min-w-0 font-semibold text-foreground">
+                            <button className="block max-w-full truncate text-left hover:underline" onClick={event => {
+                              event.stopPropagation()
+                              setSelectedAgent(agent)
+                            }}>{agent.name}</button>
+                          </h3>
+                          {agent.hidden ? <span className="text-xs text-muted-foreground">hidden</span> : null}
                           {(agent as any).source && (agent as any).source !== 'manual' && (
                             <span className={`text-2xs px-1.5 py-0.5 rounded-full border ${
                               (agent as any).source === 'local'
@@ -516,16 +448,9 @@ export function AgentSquadPanelPhase3() {
                         </p>
                       </div>
                     </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      {hasRecentHeartbeat(agent) && (
-                        <div className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" title="Recent heartbeat" />
-                      )}
-                      <span className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs capitalize ${statusBadgeStyles[agent.status]}`}>
-                        <span className={`h-1.5 w-1.5 rounded-full ${(statusCardStyles[agent.status] || defaultCardStyle).dot}`} />
-                        {agent.status}
-                      </span>
-                    </div>
+                  </div>
+                  <div className="mb-2">
+                    <AgentStatus agent={agent} record={direct.records?.get(agent.id)} />
                   </div>
 
                   {/* Task stats — inline */}
@@ -542,12 +467,12 @@ export function AgentSquadPanelPhase3() {
                   )}
 
                   {/* Footer: last seen + actions */}
-                  <div className="flex items-center justify-between mt-2 pt-2 border-t border-border/30">
-                    <span className="text-[11px] text-muted-foreground/70">
-                      {formatLastSeen(agent.last_seen)}
+                  <div className="flex flex-wrap items-center justify-between gap-1 mt-2 pt-2 border-t border-border/30">
+                    <span className="text-xs text-muted-foreground">
+                      Record updated {formatUpdated(agent.updated_at)}
                     </span>
-                    <div className="flex gap-1">
-                      {agent.session_key ? (
+                    <div className="flex flex-wrap gap-1">
+                      {agent.session_key?.trim() && (
                         <Button
                           onClick={(e) => {
                             e.stopPropagation()
@@ -557,19 +482,6 @@ export function AgentSquadPanelPhase3() {
                           variant="ghost"
                           className="h-6 px-2 text-xs text-cyan-300 hover:bg-cyan-500/15 hover:text-cyan-200"
                           title="Wake agent via session"
-                        >
-                          {t('wake')}
-                        </Button>
-                      ) : (
-                        <Button
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            updateAgentStatus(agent.name, 'idle', 'Manually activated')
-                          }}
-                          disabled={agent.status === 'idle'}
-                          size="xs"
-                          variant="ghost"
-                          className="h-6 px-2 text-xs"
                         >
                           {t('wake')}
                         </Button>
@@ -607,8 +519,10 @@ export function AgentSquadPanelPhase3() {
       </div>
 
       {/* Agent Detail Modal */}
-      {selectedAgent && (
+      {selectedAgent && !showQuickSpawnModal && (
         <AgentDetailModalPhase3
+          checked={direct.checked}
+          record={direct.records?.get(selectedAgent.id)}
           agent={selectedAgent}
           onClose={() => setSelectedAgent(null)}
           onUpdate={fetchAgents}
@@ -644,6 +558,8 @@ export function AgentSquadPanelPhase3() {
 // Enhanced Agent Detail Modal with Tabs
 function AgentDetailModalPhase3({
   agent,
+  record,
+  checked,
   onClose,
   onUpdate,
   onStatusUpdate,
@@ -651,9 +567,11 @@ function AgentDetailModalPhase3({
   onDelete
 }: {
   agent: Agent
+  checked: Date | null
+  record?: DirectConnection
   onClose: () => void
   onUpdate: () => void
-  onStatusUpdate: (name: string, status: Agent['status'], activity?: string) => Promise<void>
+  onStatusUpdate: (name: string, status: Agent['status'], activity?: string) => Promise<boolean>
   onWakeAgent: (name: string, sessionKey: string) => Promise<void>
   onDelete: (agentId: number, removeWorkspace: boolean) => Promise<void>
 }) {
@@ -675,8 +593,13 @@ function AgentDetailModalPhase3({
   const [heartbeatData, setHeartbeatData] = useState<HeartbeatResponse | null>(null)
   const [loadingHeartbeat, setLoadingHeartbeat] = useState(false)
   const [deleteBusy, setDeleteBusy] = useState(false)
-  const [deleteError, setDeleteError] = useState<string | null>(null)
   const [showDeleteMenu, setShowDeleteMenu] = useState(false)
+  const dialogRef = useFocusTrap(() => {
+    if (deleteBusy) return
+    if (showDeleteMenu) setShowDeleteMenu(false)
+    else onClose()
+  })
+  const [deleteError, setDeleteError] = useState<string | null>(null)
   const [saveBusy, setSaveBusy] = useState(false)
   const deleteMenuRef = useRef<HTMLDivElement>(null)
 
@@ -760,17 +683,6 @@ function AgentDetailModalPhase3({
 
     loadCanonicalAgentData()
   }, [agent.id])
-
-  const formatLastSeen = (timestamp?: number) => {
-    if (!timestamp) return 'Never'
-    const diffMs = Date.now() - (timestamp * 1000)
-    const diffMinutes = Math.floor(diffMs / (1000 * 60))
-    const diffHours = Math.floor(diffMs / (1000 * 60 * 60))
-    if (diffMinutes < 1) return 'Just now'
-    if (diffMinutes < 60) return `${diffMinutes}m ago`
-    if (diffHours < 24) return `${diffHours}h ago`
-    return new Date(timestamp * 1000).toLocaleDateString()
-  }
 
   // Load SOUL templates
   useEffect(() => {
@@ -958,31 +870,26 @@ function AgentDetailModalPhase3({
       onClick={onClose}
     >
       <div
-        className="bg-card border border-border/80 rounded-lg shadow-2xl shadow-black/40 max-w-5xl w-full max-h-[90vh] flex flex-col overflow-hidden"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={agentState.name}
+        className="bg-card border border-border/80 rounded-lg shadow-2xl shadow-black/40 max-w-5xl w-full max-h-[90vh] overflow-y-auto md:flex md:flex-col md:overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
-        <div className="px-5 pt-5 pb-0 border-b border-border">
-          <div className="flex justify-between items-center gap-4 mb-4">
-            <div className="flex items-center gap-3 min-w-0">
+        <div className="px-3 pt-3 md:px-5 md:pt-5 pb-0 border-b border-border">
+          <div className="flex flex-wrap justify-between items-center gap-2 mb-4">
+            <div className="flex items-center gap-3 min-w-0 max-w-full">
               <AgentAvatar name={agent.name} size="md" />
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <h3 className="text-lg font-semibold text-foreground leading-tight truncate">{agentState.name}</h3>
-                  <span className={`inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full border ${statusBadgeStyles[agentState.status]}`}>
-                    <span className={`w-1.5 h-1.5 rounded-full ${statusColors[agentState.status]}`} />
-                    {agentState.status}
-                  </span>
-                  {agentState.session_key && (
-                    <span className="text-[11px] px-2 py-0.5 rounded-full border border-cyan-500/30 bg-cyan-500/10 text-cyan-300">
-                      Session
-                    </span>
-                  )}
                 </div>
-                <div className="flex items-center gap-2 mt-0.5">
-                  <span className="text-sm text-muted-foreground">{agentState.role}</span>
+                <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                  <span className="text-sm text-muted-foreground wrap-anywhere">{agentState.role}</span>
                   <span className="text-xs text-muted-foreground/60">·</span>
-                  <span className="text-xs text-muted-foreground/60">seen {formatLastSeen(agentState.last_seen)}</span>
+                  <span className="text-xs text-muted-foreground wrap-anywhere">Updated {formatUpdated(agentState.updated_at)}</span>
                 </div>
               </div>
             </div>
@@ -1052,6 +959,10 @@ function AgentDetailModalPhase3({
             </div>
           )}
 
+          <div className="mb-3">
+            <AgentStatus agent={agentState} record={record} />
+            {checked && <p className="mt-1 text-xs text-muted-foreground">Checked {checked.toLocaleString()}</p>}
+          </div>
           {/* Tab Navigation */}
           <div className="flex gap-0 overflow-x-auto -mb-px">
             {tabs.map(tab => (
@@ -1071,7 +982,7 @@ function AgentDetailModalPhase3({
         </div>
 
         {/* Tab Content */}
-        <div className="flex-1 overflow-y-auto">
+        <div className="md:flex-1 md:overflow-y-auto">
           {activeTab === 'overview' && (
             <OverviewTab
               agent={agentState}
@@ -1080,7 +991,10 @@ function AgentDetailModalPhase3({
               setFormData={setFormData}
               onSave={handleSave}
               saveBusy={saveBusy}
-              onStatusUpdate={onStatusUpdate}
+              onStatusUpdate={async (name, status) => {
+                if (!await onStatusUpdate(name, status)) return
+                setAgentState(prev => ({ ...prev, status, updated_at: Math.floor(Date.now() / 1000) }))
+              }}
               onWakeAgent={onWakeAgent}
               onEdit={() => setEditing(true)}
               onCancel={() => setEditing(false)}
