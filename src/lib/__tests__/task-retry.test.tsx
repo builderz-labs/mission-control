@@ -219,6 +219,8 @@ it('allows exactly one provider launch from two simultaneous retry submissions a
   const { dispatchAssignedTasks } = await vi.importActual<typeof import('../task-dispatch')>('../task-dispatch')
   db.exec(`
     ALTER TABLE tasks ADD COLUMN project_ticket_no INTEGER;
+    ALTER TABLE tasks ADD COLUMN description TEXT;
+    ALTER TABLE tasks ADD COLUMN estimated_hours INTEGER;
     CREATE TABLE workspaces (id, isolation);
     INSERT INTO workspaces VALUES (1, 'shared');
     CREATE TABLE agents (id, name, workspace_id, config, runtime_type);

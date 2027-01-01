@@ -101,6 +101,7 @@ export async function PUT(
     let newConfig = existingConfig
     if (gateway_config && typeof gateway_config === 'object') {
       newConfig = { ...existingConfig, ...gateway_config }
+      if (body.confirm_dispatch_settings === true && gateway_config.dispatchRuntime) delete newConfig._dispatchConflict
     }
 
     // Skip gateway-config write-back when no openclaw.json exists on disk —
@@ -216,6 +217,7 @@ export async function PUT(
 
     return NextResponse.json({
       success: true,
+      gatewayWritten: shouldWriteToGateway,
       agent: { ...agent, config: enrichedConfig, role: role || agent.role, updated_at: now },
     })
   } catch (error: any) {

@@ -11,6 +11,7 @@
  *   AGENT.md, agent.md, soul.md, identity.md, config.json, agent.json
  */
 
+import { preserveDispatchSettings } from './dispatch-route'
 import { createHash } from 'node:crypto'
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -239,6 +240,41 @@ function scanLocalAgents(): DiskAgent[] {
 // Sync engine
 // ---------------------------------------------------------------------------
 
+// Record only fingerprints of disk-owned route fields so a later unrelated
+// identity edit cannot silently undo a more recent operator selection.
+function mergeLocalSettings(imported: string | null, saved: string | null, legacy: 'unchanged' | 'disk' | 'ambiguous' = 'unchanged'): string | null {
+  const merged = preserveDispatchSettings(imported, saved)
+  let disk, previous, next
+  try {
+    disk = JSON.parse(imported || '{}')
+    previous = JSON.parse(saved || '{}')
+    next = JSON.parse(merged || '{}')
+  } catch { return merged }
+  if (![disk, previous, next].every(v => v && typeof v === 'object' && !Array.isArray(v))) return merged
+  const fingerprints: Record<string, string> = {}
+  let conflict = previous._dispatchConflict === true
+  for (const field of ['model', 'dispatchRuntime', 'dispatchModel', 'dispatchEffort', 'dispatchAllowedTools', 'dispatchMaxBudgetUsd', 'dispatchCwd']) {
+    const hash = sha256(JSON.stringify(disk[field] ?? null))
+    fingerprints[field] = hash
+    const baseline = previous._dispatchDisk?.[field]
+    // Before field fingerprints existed, the previous content hash still
+    // distinguishes an identity-only refresh from a changed config file.
+    const savedField = Object.hasOwn(previous, field)
+    if (!baseline && legacy === 'ambiguous' && savedField && sha256(JSON.stringify(previous[field])) !== hash) {
+      // Flat Markdown hashes include formatting. Never infer ownership from
+      // a changed body, or resume automatic sends until an operator reviews.
+      conflict = true
+      if (field === 'model' || !Object.hasOwn(disk, field)) next[field] = previous[field]
+    } else if (((!baseline && legacy === 'unchanged') || baseline === hash) && savedField) {
+      next[field] = previous[field]
+    } else if ((baseline ? baseline !== hash : legacy === 'disk') && !Object.hasOwn(disk, field)) {
+      delete next[field]
+    }
+  }
+  if (conflict) next._dispatchConflict = true
+  return JSON.stringify({ ...next, _dispatchDisk: fingerprints })
+}
+
 export async function syncLocalAgents(requestedWorkspaceId?: number): Promise<{ ok: boolean; message: string }> {
   const workspaceId = resolveSharedRuntimeWorkspaceId(requestedWorkspaceId)
   if (workspaceId === null) {
@@ -288,11 +324,24 @@ export async function syncLocalAgents(requestedWorkspaceId?: number): Promise<{ 
         const configJson = disk.configContent ? disk.configContent : null
 
         if (!existing) {
-          insertStmt.run(name, disk.role, disk.soulContent, disk.contentHash, disk.dir, configJson, now, now, workspaceId)
+          insertStmt.run(name, disk.role, disk.soulContent, disk.contentHash, disk.dir, mergeLocalSettings(configJson, null), now, now, workspaceId)
           created++
         } else if (existing.content_hash !== disk.contentHash) {
-          updateStmt.run(disk.role, disk.soulContent, disk.contentHash, disk.dir, configJson, now, existing.id, workspaceId)
+          const oldSoul = existing.soul_content || ''
+          const legacy = existing.content_hash === sha256(oldSoul + (configJson || '')) ? 'unchanged'
+            : existing.content_hash === sha256(oldSoul + (existing.config || '')) ? 'disk' : 'ambiguous'
+          const merged = mergeLocalSettings(configJson, existing.config, legacy)
+          updateStmt.run(disk.role, disk.soulContent, disk.contentHash, disk.dir, merged, now, existing.id, workspaceId)
           updated++
+        } else if (!existing.config?.includes('"_dispatchDisk"')) {
+          // Baseline unchanged pre-upgrade records without rewriting their
+          // unrelated saved preferences or counting them as identity edits.
+          const merged = mergeLocalSettings(configJson, existing.config)
+          if (merged?.includes('"_dispatchDisk"')) {
+            db.prepare(`UPDATE agents SET config = json_set(coalesce(config, '{}'), '$._dispatchDisk',
+              json_extract(?, '$._dispatchDisk')) WHERE id = ? AND workspace_id = ? AND config IS ?`)
+              .run(merged, existing.id, workspaceId, existing.config)
+          }
         }
       }
 

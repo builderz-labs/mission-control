@@ -26,11 +26,11 @@ describe('claude runtime dispatch routing (#602)', () => {
   it('routes claude-runtime agents before the gateway/direct selection', () => {
     const dispatchLoop = sliceBetween('export async function dispatchAssignedTasks()', '// Auto-routing:')
     const claudeBranch = dispatchLoop.indexOf("=== 'claude'")
-    const directBranch = dispatchLoop.indexOf('useDirectApi && !targetSession')
+    const directBranch = dispatchLoop.indexOf("route.runtime !== 'openclaw'")
     expect(claudeBranch).toBeGreaterThan(-1)
     expect(directBranch).toBeGreaterThan(-1)
     expect(claudeBranch).toBeLessThan(directBranch)
-    expect(dispatchLoop).toContain('dispatchViaClaudeSession(task, prompt)')
+    expect(dispatchLoop).toContain('dispatchViaClaudeSession(task, prompt, route.model)')
   })
 
   it('never falls back from the claude session path to another provider', () => {

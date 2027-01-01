@@ -147,3 +147,51 @@ export function classifyModelProvider(model: string): string | undefined {
   )
   return entry?.provider
 }
+
+// Lookup-only IDs used by existing templates and pinned CLI configurations.
+// Do not guess support from a vendor prefix or from the shape of an ID.
+export const CODEX_MODELS = ['gpt-5.3-codex', 'gpt-5.4', 'gpt-5.5'] as const
+export const CODEX_EFFORTS = ['low', 'medium', 'high'] as const
+export type DirectProvider = 'anthropic' | 'openai' | 'local' | 'minimax'
+
+export function directModel(value: string): { provider: DirectProvider; model: string } | null {
+  const name = value.trim()
+  if (!/^[\w][\w.:/-]{0,199}$/.test(name) || name.includes('//') || name.endsWith('/')) return null
+  const local = /^(local|ollama|lmstudio|litellm)\/(.+)$/i.exec(name)
+  if (local) return { provider: 'local', model: local[2] }
+  const normalized = name.toLowerCase()
+  const entry = [...MODEL_CATALOG, ...LEGACY_MODELS].find(m =>
+    [m.alias, m.name, getDispatchModelId(m)].some(id => id.toLowerCase() === normalized))
+  if (entry) {
+    const provider = entry.provider === 'ollama' ? 'local' : entry.provider
+    if (provider === 'local' || provider === 'anthropic' || provider === 'openai' || provider === 'minimax') {
+      return { provider, model: getDispatchModelId(entry) }
+    }
+    return null
+  }
+  const claude = name.replace(/^anthropic\//i, '')
+  if (['claude-opus-4-5', 'claude-sonnet-4-20250514', 'claude-sonnet-4-5', 'claude-haiku-4-5-20251001'].includes(claude)) {
+    return { provider: 'anthropic', model: claude }
+  }
+  const gpt = name.replace(/^(openai|openai-codex)\//i, '')
+  if (CODEX_MODELS.some(id => id === gpt) || ['gpt-4o', 'gpt-4o-mini'].includes(gpt)) {
+    return { provider: 'openai', model: gpt }
+  }
+  // Existing explicit custom MiniMax deployments use provider-qualified IDs.
+  if (normalized === 'minimax-m2.1') return { provider: 'minimax', model: 'MiniMax-M2.1' }
+  const custom = /^minimax\/([\w.-]+)$/i.exec(name)
+  if (!custom) return null
+  const known = classifyModelProvider(custom[1]) ?? directModel(custom[1])?.provider
+  return known && known !== 'minimax' ? null : { provider: 'minimax', model: custom[1] }
+}
+
+// Hermes also accepts models that Mission Control cannot dispatch directly.
+const idsFor = (provider: string) => MODEL_CATALOG.filter(m => m.provider === provider).map(getDispatchModelId)
+export const HERMES_PROVIDERS = [
+  { id: 'anthropic', label: 'Anthropic', env: 'ANTHROPIC_API_KEY', models: [getDispatchModelId(getModelByAlias('sonnet')!), ...idsFor('anthropic').filter(id => !id.includes('sonnet')), 'claude-sonnet-4-5'] },
+  { id: 'openai', label: 'OpenAI', env: 'OPENAI_API_KEY', models: [...idsFor('openai'), 'o3', 'o4-mini', ...CODEX_MODELS] },
+  { id: 'openrouter', label: 'OpenRouter', env: 'OPENROUTER_API_KEY', models: [getModelByAlias('sonnet')!.name, 'openai/gpt-4.1', 'google/gemini-2.5-pro', 'meta-llama/llama-4-maverick', 'deepseek/deepseek-r1'] },
+  { id: 'google', label: 'Google AI', env: 'GOOGLE_API_KEY', models: [...idsFor('google'), 'gemini-2.0-flash'] },
+  { id: 'nous', label: 'Nous Portal', env: 'NOUS_API_KEY', models: ['hermes-3-llama-3.1-70b', 'hermes-3-llama-3.1-8b', 'deephermes-3-llama-3.3-70b'] },
+  { id: 'xai', label: 'xAI', env: 'XAI_API_KEY', models: ['grok-3', 'grok-3-mini', 'grok-2'] },
+] as const

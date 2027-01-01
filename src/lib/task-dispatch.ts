@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { runtimeScanDisabled } from './runtime-scan'
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
@@ -15,7 +16,10 @@ import { config } from './config'
 import { getAllGatewaySessions } from './sessions'
 import { parseJsonlTranscript, readSessionJsonl, type TranscriptMessage } from './transcript-parser'
 import { syncTaskOutbound } from './github-sync-engine'
-import { classifyModelProvider, getDispatchModelId, getModelByAlias } from './models'
+import { directModel, type DirectProvider } from './models'
+import { EXTERNAL_DISPATCH_MODELS, resolveDispatchRoute, type DispatchRoute, type RouteTask } from './dispatch-route'
+export type { DirectProvider } from './models'
+export { EXTERNAL_DISPATCH_MODELS } from './dispatch-route'
 import { getMiniMaxApiKey, resolveMiniMaxEndpoint } from './minimax'
 import type Database from 'better-sqlite3'
 
@@ -37,6 +41,7 @@ function syncAndEscalateIfFailed(task: { id: number; title: string; status: stri
 }
 
 interface DispatchableTask {
+  estimated_hours?: number | null
   id: number
   title: string
   description: string | null
@@ -668,84 +673,28 @@ function isGatewayAvailable(): boolean {
   }
 }
 
-/**
- * Resolve the Anthropic dispatch model ID for a catalog tier alias.
- *
- * MODEL_CATALOG is the single source of truth for model IDs — classification
- * derives the exact API model ID from the catalog entry instead of
- * hard-coding ID strings here. The literal fallback only applies if the
- * catalog alias is ever removed (defensive; all three aliases exist today).
- */
-function anthropicDispatchId(alias: 'opus' | 'sonnet' | 'haiku', fallback: string): string {
-  const entry = getModelByAlias(alias)
-  return entry && entry.provider === 'anthropic' ? getDispatchModelId(entry) : fallback
-}
-
-// Provider prefixes `pickProvider` keys on and `stripProviderPrefix` removes at the wire.
-const DIRECT_PROVIDER_PREFIX = /^(openai|local|ollama|lmstudio|litellm|anthropic|minimax)\//i
-
-/**
- * `dispatchModel` may carry a gateway prefix ("9router/cc/claude-opus-4-6",
- * "openai-codex/gpt-5.4") or a direct-provider prefix ("local/deepseek/deepseek-chat").
- * Only the gateway prefix is noise. Stripping everything up to the last '/' also
- * erased the provider prefix, so every non-catalog `local/<vendor>/<model>` fell
- * through `pickProvider` to Anthropic and the documented LOCAL_LLM_ENDPOINT route
- * was unreachable.
- */
+// Legacy formatting helper. Never drop an unknown prefix when selecting a transport.
 export function normalizeDispatchModel(raw: string): string {
-  const trimmed = raw.trim()
-  if (DIRECT_PROVIDER_PREFIX.test(trimmed)) return trimmed
-  return trimmed.replace(/^.*\//, '')
+  const name = raw.trim()
+  return /^(openai|local|ollama|lmstudio|litellm|anthropic|minimax)\//i.test(name)
+    ? name : name.replace(/^.*\//, '')
 }
 
-function classifyDirectModel(task: DispatchableTask): string {
-  // Check per-agent config override first
-  if (task.agent_config) {
-    try {
-      const cfg = JSON.parse(task.agent_config)
-      if (typeof cfg.dispatchModel === 'string' && cfg.dispatchModel) {
-        // Preserve the direct provider prefix for custom MiniMax model IDs.
-        if (/^minimax\//i.test(cfg.dispatchModel)) return cfg.dispatchModel
-        return normalizeDispatchModel(cfg.dispatchModel)
-      }
-    } catch { /* ignore */ }
-  }
+export function pickProvider(model: string): DirectProvider | null {
+  return directModel(model)?.provider ?? null
+}
 
-  const text = `${task.title} ${task.description ?? ''}`.toLowerCase()
-  const priority = task.priority?.toLowerCase() ?? ''
-
-  // Complex → Opus
-  const complexSignals = [
-    'debug', 'diagnos', 'architect', 'design system', 'security audit',
-    'root cause', 'investigate', 'incident', 'refactor', 'migration',
-  ]
-  if (priority === 'critical' || complexSignals.some(s => text.includes(s))) {
-    return anthropicDispatchId('opus', 'claude-opus-4-6')
-  }
-
-  // Size heuristics → Opus for large/complex tasks
-  const descLength = (task.description ?? '').length
-  if (descLength > 2000) return anthropicDispatchId('opus', 'claude-opus-4-6')
-  try {
-    const db = getDatabase()
-    const row = db.prepare('SELECT estimated_hours FROM tasks WHERE id = ? AND workspace_id = ?')
-      .get(task.id, task.workspace_id) as { estimated_hours: number | null } | undefined
-    if (row?.estimated_hours && row.estimated_hours >= 4) return anthropicDispatchId('opus', 'claude-opus-4-6')
-  } catch { /* ignore */ }
-
-  // Routine → Haiku
-  const routineSignals = [
-    'status check', 'health check', 'format', 'rename', 'summarize',
-    'translate', 'quick ', 'simple ', 'routine ', 'minor ',
-  ]
-  if (routineSignals.some(s => text.includes(s)) && priority !== 'high' && priority !== 'critical') {
-    // Catalog carries 'claude-haiku-4-5' (Anthropic's alias for the
-    // claude-haiku-4-5-20251001 snapshot) — both resolve to the same model.
-    return anthropicDispatchId('haiku', 'claude-haiku-4-5')
-  }
-
-  // Default → Sonnet
-  return anthropicDispatchId('sonnet', 'claude-sonnet-4-6')
+export function previewDispatch(task: RouteTask, targeted = false) {
+  return resolveDispatchRoute(task, {
+    gateway: isGatewayAvailable(),
+    scanDisabled: runtimeScanDisabled(),
+    claude: isClaudeCliAvailable,
+    codex: isCodexCliAvailable,
+    anthropic: !!getAnthropicApiKey(),
+    openai: !!getOpenAIApiKey(),
+    minimax: !!getMiniMaxApiKey(),
+    local: !!getLocalEndpoint(),
+  }, targeted)
 }
 
 function getAgentSoulContent(task: DispatchableTask): string | null {
@@ -763,11 +712,11 @@ function getAgentSoulContent(task: DispatchableTask): string | null {
 async function callClaudeDirectly(
   task: DispatchableTask,
   prompt: string,
+  model: string,
 ): Promise<AgentResponseParsed> {
   const apiKey = getAnthropicApiKey()
   if (!apiKey) throw new Error('ANTHROPIC_API_KEY not set — cannot dispatch without gateway')
 
-  const model = classifyDirectModel(task)
   const soul = getAgentSoulContent(task)
 
   const messages: Array<{ role: string; content: string }> = [
@@ -834,13 +783,6 @@ async function callClaudeDirectly(
 // behind a single liteLLM endpoint can point LOCAL_LLM_ENDPOINT at it and
 // route every "local model" request through one process.
 //
-// Model routing is done by prefix on the agent's `dispatchModel`:
-//   "openai/gpt-4o-mini", "gpt-4.1-mini", "o1-*", "o3-*"  → OpenAI cloud
-//   "local/<model>", "ollama/<model>", "lmstudio/<model>" → LOCAL_LLM_ENDPOINT
-//   anything else (incl. "claude-*")                      → Anthropic
-// ---------------------------------------------------------------------------
-
-export type DirectProvider = 'anthropic' | 'openai' | 'local' | 'minimax'
 
 function getOpenAIApiKey(): string | null {
   return (process.env.OPENAI_API_KEY || '').trim() || null
@@ -859,29 +801,6 @@ function getLocalEndpoint(): string | null {
 function getLocalApiKey(): string | null {
   // Some liteLLM/proxy setups require a master key even for local routing.
   return (process.env.LOCAL_LLM_API_KEY || '').trim() || null
-}
-
-export function pickProvider(model: string): DirectProvider {
-  // Consult MODEL_CATALOG first (single source of truth). Only providers
-  // with a direct dispatch path map to a DirectProvider; catalog providers
-  // without one fall through to the prefix rules below.
-  const catalogProvider = classifyModelProvider(model)
-  if (catalogProvider === 'anthropic') return 'anthropic'
-  if (catalogProvider === 'openai') return 'openai'
-  if (catalogProvider === 'ollama') return 'local'
-  if (catalogProvider === 'minimax') return 'minimax'
-
-  // Prefix-match fallback for models not in the catalog — behavior for
-  // unknown IDs is unchanged (default remains 'anthropic').
-  const m = model.toLowerCase()
-  if (m.startsWith('openai/') || m.startsWith('gpt-') || m.startsWith('o1-') || m.startsWith('o3-')) return 'openai'
-  if (m.startsWith('local/') || m.startsWith('ollama/') || m.startsWith('lmstudio/') || m.startsWith('litellm/')) return 'local'
-  if (m.startsWith('minimax/') || m.startsWith('minimax-')) return 'minimax'
-  return 'anthropic'
-}
-
-function stripProviderPrefix(model: string): string {
-  return model.replace(DIRECT_PROVIDER_PREFIX, '')
 }
 
 /**
@@ -997,10 +916,7 @@ function isDirectDispatchAvailable(provider?: DirectProvider): boolean {
  * login (no API key required). Reads the prompt over stdin and asks for a
  * machine-readable result via `--output-format json`.
  *
- * The CLI accepts model aliases ("opus" / "sonnet" / "haiku") and the long
- * `claude-...` IDs. We try the bare ID first (already produced by
- * `classifyDirectModel`), and fall back to the alias derived from the family
- * keyword so a stale `claude-opus-4-5` mapping still routes correctly.
+ * Pass the exact resolved model ID to the CLI.
  */
 /** Session routing for #602: create materializes the agent's base session under
  * a server-generated UUID; resume forks a fresh per-task session from it. */
@@ -1124,6 +1040,7 @@ async function callClaudeViaCli(
 async function dispatchViaClaudeSession(
   task: DispatchableTask,
   prompt: string,
+  model: string,
 ): Promise<AgentResponseParsed> {
   if (!isClaudeCliAvailable()) {
     auditClaudeSessionDispatch({
@@ -1139,7 +1056,6 @@ async function dispatchViaClaudeSession(
   }
 
   const base = ensureClaudeBaseSession(task.agent_id)
-  const model = stripProviderPrefix(classifyDirectModel(task))
   const session = base.materialized ? { resume: base.sessionId } : { create: base.sessionId }
 
   try {
@@ -1289,23 +1205,10 @@ async function callMiniMaxDirectly(
   if (!apiKey) throw new Error('MINIMAX_API_KEY not set — cannot dispatch to MiniMax without gateway')
 
   const { baseUrl, protocol } = resolveMiniMaxEndpoint()
-  const alias = getModelByAlias(model)
-  const modelId = alias?.provider === 'minimax' ? getDispatchModelId(alias) : stripProviderPrefix(model)
   if (protocol === 'anthropic') {
-    return callMiniMaxAnthropicCompatible(task, prompt, baseUrl, apiKey, modelId)
+    return callMiniMaxAnthropicCompatible(task, prompt, baseUrl, apiKey, model)
   }
-  return callOpenAICompatible(task, prompt, baseUrl, apiKey, modelId, 'minimax')
-}
-
-async function callOpenAIDirectly(task: DispatchableTask, prompt: string, model: string): Promise<AgentResponseParsed> {
-  const apiKey = getOpenAIApiKey()
-  if (!apiKey) {
-    // No API key — fall back to the host Codex CLI (ChatGPT subscription
-    // login), mirroring the Claude CLI path used for Anthropic models.
-    if (isCodexCliAvailable()) return callCodexViaCli(task, prompt, stripProviderPrefix(model))
-    throw new Error('OPENAI_API_KEY not set and Codex CLI not found — cannot dispatch to OpenAI without gateway')
-  }
-  return callOpenAICompatible(task, prompt, 'https://api.openai.com/v1', apiKey, stripProviderPrefix(model), 'openai')
+  return callOpenAICompatible(task, prompt, baseUrl, apiKey, model, 'minimax')
 }
 
 /**
@@ -1319,6 +1222,7 @@ async function callCodexViaCli(
   task: DispatchableTask,
   prompt: string,
   model: string,
+  effort: string | null,
 ): Promise<AgentResponseParsed> {
   const os = require('node:os')
   const path = require('node:path')
@@ -1329,10 +1233,8 @@ async function callCodexViaCli(
   const fullPrompt = soul ? `${soul}\n\n---\n\n${prompt}` : prompt
 
   const args = ['exec', '--sandbox', 'workspace-write', '--skip-git-repo-check', '--output-last-message', outPath]
-  // ChatGPT-subscription auth only supports the account's model lineup (e.g.
-  // gpt-5.5); claude-* or unsupported gpt ids would 400. Pass --model only for
-  // explicit gpt overrides, otherwise let the CLI use its configured default.
-  if (model && /^gpt-/i.test(model)) args.push('--model', model)
+  args.push('--model', model)
+  if (effort) args.push('-c', `model_reasoning_effort="${effort}"`)
   args.push('-')
 
   // Workspace-scoped cwd only (issue #720) — codex's own --sandbox flag
@@ -1383,34 +1285,41 @@ async function callCodexViaCli(
 async function callLocalDirectly(task: DispatchableTask, prompt: string, model: string): Promise<AgentResponseParsed> {
   const endpoint = getLocalEndpoint()
   if (!endpoint) throw new Error('LOCAL_LLM_ENDPOINT not set — cannot dispatch to local model')
-  return callOpenAICompatible(task, prompt, endpoint, getLocalApiKey(), stripProviderPrefix(model), 'local')
+  return callOpenAICompatible(task, prompt, endpoint, getLocalApiKey(), model, 'local')
 }
 
-async function callDirectly(task: DispatchableTask, prompt: string): Promise<AgentResponseParsed> {
-  const model = classifyDirectModel(task)
-  const provider = pickProvider(model)
+async function callDirectly(task: DispatchableTask, prompt: string, route: DispatchRoute): Promise<AgentResponseParsed> {
+  const { model, provider } = route
+  if (route.blocked || !model) throw new Error(route.reason)
+  if (route.runtime === 'codex') return callCodexViaCli(task, prompt, model, route.effort)
+  if (route.runtime === 'claude') return callClaudeViaCli(task, prompt, model)
+  if (route.runtime !== 'direct') throw new Error('Unsupported runtime for direct dispatch.')
   if (provider === 'minimax') return callMiniMaxDirectly(task, prompt, model)
-  if (provider === 'openai') return callOpenAIDirectly(task, prompt, model)
   if (provider === 'local') return callLocalDirectly(task, prompt, model)
-  // Anthropic: prefer the host Claude Code CLI when available — it uses the
-  // operator's existing login, no API key needed. Fall back to the API key
-  // path only if the CLI isn't installed.
-  if (isClaudeCliAvailable()) return callClaudeViaCli(task, prompt, stripProviderPrefix(model))
-  return callClaudeDirectly(task, prompt)
+  if (provider === 'anthropic') return callClaudeDirectly(task, prompt, model)
+  if (provider === 'openai') {
+    const key = getOpenAIApiKey()
+    if (!key) throw new Error('OpenAI API key unavailable.')
+    return callOpenAICompatible(task, prompt, 'https://api.openai.com/v1', key, model, 'openai')
+  }
+  throw new Error('Unsupported direct provider.')
 }
 
 // A resume can reach the same status before an old provider call returns.
 // Bind writes to this claim and retire any deferred run from an earlier attempt.
-function claimTask(db: Database.Database, task: { id: number; workspace_id: number }, from: 'review' | 'assigned') {
+function claimTask(
+  db: Database.Database, task: { id: number; workspace_id: number }, from: 'review' | 'assigned',
+  guard?: { unchanged: string; inputs: (string | number | null)[] },
+) {
   const claimId = randomUUID()
   const current = "CASE WHEN json_valid(metadata) THEN CASE WHEN json_type(metadata) = 'object' THEN metadata END END"
   const base = from === 'review' ? current : `json_remove(${current}, '$.async_state', '$.dispatch_run_id')`
   const claim = db.prepare(`
     UPDATE tasks SET status = ?, updated_at = ?,
       metadata = json_set(COALESCE(${base}, '{}'), '$.dispatch_claim', ?)
-    WHERE id = ? AND workspace_id = ? AND status = ?
+    WHERE id = ? AND workspace_id = ? AND status = ? ${guard?.unchanged ?? ''}
   `).run(from === 'review' ? 'quality_review' : 'in_progress', Math.floor(Date.now() / 1000),
-    claimId, task.id, task.workspace_id, from)
+    claimId, task.id, task.workspace_id, from, ...(guard?.inputs ?? []))
   return claim.changes ? claimId : null
 }
 
@@ -1538,25 +1447,32 @@ export async function runAegisReviews(): Promise<{ ok: boolean; message: string 
       const prompt = buildReviewPrompt(task)
       let agentResponse: AgentResponseParsed
 
-      if (!isGatewayAvailable() && isDirectDispatchAvailable()) {
-        // Direct API review through the configured provider, with no gateway required.
-        // Pass through agent_config so Aegis honors per-agent dispatchModel
-        // overrides and routes to the matching provider.
-        const reviewTask: DispatchableTask = {
-          id: task.id, title: task.title, description: task.description,
-          status: 'quality_review', priority: 'high', assigned_to: 'aegis',
-          workspace_id: task.workspace_id, agent_name: 'aegis', agent_id: 0,
-          agent_config: task.agent_config, ticket_prefix: task.ticket_prefix,
-          project_ticket_no: task.project_ticket_no, project_id: null,
-        }
-        agentResponse = await callDirectly(reviewTask, prompt)
+      // The reviewer owns its credentials, model and sandbox independently
+      // of the worker, including when a manual worker submitted the task.
+      const reviewer = db.prepare(`
+        SELECT * FROM agents WHERE name = 'aegis' COLLATE NOCASE AND workspace_id = ?
+      `).get(task.workspace_id) as { id: number; config: string | null; runtime_type?: string } | undefined
+      const reviewTask: DispatchableTask = {
+        id: task.id, title: task.title, description: task.description,
+        status: 'quality_review', priority: 'high', assigned_to: 'aegis',
+        workspace_id: task.workspace_id, agent_name: 'aegis', agent_id: reviewer?.id ?? 0,
+        agent_config: reviewer?.config ?? null, agent_runtime_type: reviewer?.runtime_type,
+        ticket_prefix: task.ticket_prefix, project_ticket_no: task.project_ticket_no, project_id: null,
+      }
+      const route = previewDispatch(reviewTask)
+      if (route.blocked) throw new Error(route.reason)
+      if (route.runtime === 'claude' && reviewer?.runtime_type === 'claude' && route.model) {
+        agentResponse = await dispatchViaClaudeSession(reviewTask, prompt, route.model)
+      } else if (route.runtime !== 'openclaw') {
+        agentResponse = await callDirectly(reviewTask, prompt, route)
       } else {
         // Resolve the gateway agent ID from config, falling back to assigned_to or default
-        const reviewAgent = resolveGatewayAgentIdForReview(task)
+        const reviewAgent = reviewer ? resolveGatewayAgentId(reviewTask) : resolveGatewayAgentIdForReview(task)
 
         const invokeParams = {
           message: prompt,
           agentId: reviewAgent,
+          ...(route.model ? { model: route.model } : {}),
           idempotencyKey: `aegis-review-${task.id}-${Date.now()}`,
           deliver: false,
         }
@@ -1816,8 +1732,14 @@ export async function requeueStaleTasks(): Promise<{ ok: boolean; message: strin
  * must never claim their tasks (issue #921). Filtered in SQL so opted-out
  * tasks cannot occupy the LIMIT window and starve other agents.
  */
-export const EXTERNAL_DISPATCH_MODELS = ['manual', 'external', 'none'] as const
 export const EXTERNAL_DISPATCH_OPT_OUT_SQL = `COALESCE(LOWER(CASE WHEN json_valid(a.config) THEN json_extract(a.config, '$.dispatchModel') END), '') NOT IN (${EXTERNAL_DISPATCH_MODELS.map(m => `'${m}'`).join(', ')})`
+
+function sessionTarget(metadata?: string | null): string | null {
+  try {
+    const target = JSON.parse(metadata || '{}')?.target_session
+    return typeof target === 'string' && target ? target : null
+  } catch { return null }
+}
 
 export async function dispatchAssignedTasks(): Promise<{ ok: boolean; message: string }> {
   const db = getDatabase()
@@ -1844,21 +1766,57 @@ export async function dispatchAssignedTasks(): Promise<{ ok: boolean; message: s
     return { ok: true, message: 'No assigned tasks to dispatch' }
   }
 
-  // Parse JSON tags column
-  for (const task of tasks) {
-    if (typeof task.tags === 'string') {
-      try { task.tags = JSON.parse(task.tags as string) } catch { task.tags = undefined }
-    }
-  }
-
   const results: Array<{ id: number; success: boolean; error?: string }> = []
 
-  for (const task of tasks) {
+  for (const candidate of tasks) {
+    // Earlier transports may have taken minutes. Refresh ownership, model and
+    // target together before the synchronous claim, even when status is unchanged.
+    const [task] = db.prepare(`
+      SELECT t.*, a.name as agent_name, a.id as agent_id, a.config as agent_config,
+             a.runtime_type as agent_runtime_type, p.ticket_prefix
+      FROM tasks t JOIN agents a ON a.name = t.assigned_to AND a.workspace_id = t.workspace_id
+      JOIN workspaces w ON w.id = t.workspace_id
+      LEFT JOIN projects p ON p.id = t.project_id AND p.workspace_id = t.workspace_id
+      WHERE t.id = ? AND t.workspace_id = ? AND t.status = 'assigned'
+        AND w.isolation = 'shared' AND ${EXTERNAL_DISPATCH_OPT_OUT_SQL}
+    `).all(candidate.id, candidate.workspace_id) as DispatchableTask[]
+    if (!task) continue
+    if (typeof task.tags === 'string') {
+      try { task.tags = JSON.parse(task.tags) } catch { task.tags = undefined }
+    }
+    const targetSession = sessionTarget(task.metadata)
+    const route = previewDispatch(task, !!targetSession)
+    // A CLI probe can outlast an edit in another process. Claim or park only
+    // the exact assignment and route inputs that were just resolved.
+    const unchanged = `AND assigned_to = ? AND metadata IS ? AND title IS ? AND description IS ?
+      AND priority IS ? AND estimated_hours IS ? AND EXISTS (
+        SELECT 1 FROM agents a JOIN workspaces w ON w.id = a.workspace_id
+        WHERE a.workspace_id = tasks.workspace_id AND w.isolation = 'shared'
+          AND a.id = ? AND a.name = tasks.assigned_to AND a.config IS ? AND a.runtime_type IS ?
+      )`
+    const inputs = [task.assigned_to, task.metadata ?? null, task.title, task.description, task.priority,
+      task.estimated_hours ?? null, task.agent_id, task.agent_config, task.agent_runtime_type ?? null]
+    if (route.blocked) {
+      // No transport attempt. Do not spend retry budget or displace an owner hold.
+      const parked = db.prepare(`
+        UPDATE tasks SET status = ?, error_message = ?, updated_at = ?
+        WHERE id = ? AND workspace_id = ? AND status = 'assigned' ${unchanged}
+      `).run('awaiting_owner', route.reason, Math.floor(Date.now() / 1000), task.id, task.workspace_id, ...inputs)
+      if (parked.changes) {
+        eventBus.broadcast('task.status_changed', {
+          id: task.id, workspace_id: task.workspace_id, previous_status: 'assigned',
+          status: 'awaiting_owner', reason: 'dispatch_configuration', error_message: route.reason,
+        })
+        results.push({ id: task.id, success: false, error: route.reason })
+      }
+      continue
+    }
+
     // Atomically claim the task: only flip to in_progress if it is still
     // 'assigned'. If two dispatchers race (e.g. concurrent scheduler ticks or
     // multiple workers polling), exactly one UPDATE reports changes=1 and the
     // loser skips this task — preventing double-dispatch (issue/PR #698).
-    const claimId = claimTask(db, task, 'assigned')
+    const claimId = claimTask(db, task, 'assigned', { unchanged, inputs })
     if (!claimId) continue
 
     eventBus.broadcast('task.status_changed', {
@@ -1889,30 +1847,17 @@ export async function dispatchAssignedTasks(): Promise<{ ok: boolean; message: s
 
       const prompt = buildTaskPrompt(task, rejectionFeedback)
 
-      // Check if task has a target session specified in metadata
+      const current = db.prepare('SELECT metadata FROM tasks WHERE id = ? AND workspace_id = ?')
+        .get(task.id, task.workspace_id) as { metadata: string | null } | undefined
+      if (sessionTarget(current?.metadata) !== targetSession) throw new Error('Task target changed while claiming dispatch.')
       const taskMeta = (() => {
-        try {
-          const row = db.prepare('SELECT metadata FROM tasks WHERE id = ? AND workspace_id = ?')
-            .get(task.id, task.workspace_id) as { metadata: string } | undefined
-          return row?.metadata ? JSON.parse(row.metadata) : {}
-        } catch { return {} }
+        try { return JSON.parse(current?.metadata || '{}') || {} } catch { return {} }
       })()
-      const targetSession: string | null = typeof taskMeta?.target_session === 'string' && taskMeta.target_session
-        ? taskMeta.target_session
-        : null
-
       let agentResponse: AgentResponseParsed
-      const useDirectApi = !isGatewayAvailable() && isDirectDispatchAvailable()
-
-      if (String(task.agent_runtime_type || '').toLowerCase() === 'claude') {
-        // #602: explicit opt-in per-agent Claude Code session dispatch. This
-        // branch deliberately outranks gateway availability, target_session,
-        // and callDirectly — a claude-runtime agent never falls back to a
-        // less restrictive provider; failures surface as dispatch failures.
-        agentResponse = await dispatchViaClaudeSession(task, prompt)
-      } else if (useDirectApi && !targetSession) {
-        // Direct API dispatch — provider chosen by `dispatchModel`. No gateway needed.
-        agentResponse = await callDirectly(task, prompt)
+      if (route.runtime === 'claude' && task.agent_runtime_type?.toLowerCase() === 'claude' && route.model) {
+        agentResponse = await dispatchViaClaudeSession(task, prompt, route.model)
+      } else if (route.runtime !== 'openclaw') {
+        agentResponse = await callDirectly(task, prompt, route)
       } else if (targetSession) {
         // Dispatch to a specific existing session via chat.send
         logger.info({ taskId: task.id, targetSession, agent: task.agent_name }, 'Dispatching task to targeted session')
@@ -1979,14 +1924,13 @@ export async function dispatchAssignedTasks(): Promise<{ ok: boolean; message: s
       } else {
         // Step 1: Invoke via gateway (new session)
         const gatewayAgentId = resolveGatewayAgentId(task)
-        const dispatchModel = resolveTaskDispatchModelOverride(task)
+        const dispatchModel = route.model
         const invokeParams: Record<string, unknown> = {
           message: prompt,
           agentId: gatewayAgentId,
           idempotencyKey: `task-dispatch-${task.id}-${Date.now()}`,
           deliver: false,
         }
-        // Route to appropriate model tier based on task complexity.
         // null = no override, agent uses its own configured default model.
         if (dispatchModel) invokeParams.model = dispatchModel
 

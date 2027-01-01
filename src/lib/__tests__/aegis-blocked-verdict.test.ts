@@ -78,7 +78,7 @@ function seed(text: string | null) {
     CREATE TABLE agents (id INTEGER, name TEXT, workspace_id INTEGER, config TEXT, runtime_type TEXT, status TEXT, last_seen INTEGER);
     CREATE TABLE gateways (status TEXT);
     CREATE TABLE tasks (
-      id INTEGER PRIMARY KEY, title TEXT, description TEXT, status TEXT, priority TEXT, resolution TEXT,
+      id INTEGER PRIMARY KEY, title TEXT, description TEXT, estimated_hours INTEGER, status TEXT, priority TEXT, resolution TEXT,
       assigned_to TEXT, workspace_id INTEGER, project_id INTEGER, project_ticket_no INTEGER,
       metadata TEXT, outcome TEXT, completed_at INTEGER, created_at INTEGER DEFAULT 0, dispatch_attempts INTEGER DEFAULT 0, error_message TEXT, updated_at INTEGER
     );
@@ -314,4 +314,22 @@ describe('Aegis blocked verdict', () => {
       notes: 'Quality check failed',
     })
   })
+})
+
+it('uses the reviewer configuration when a manual worker submits work', async () => {
+  seed(null)
+  h.db.exec(`DELETE FROM gateways;
+    UPDATE agents SET config = '{"dispatchModel":"manual"}' WHERE name = 'worker';
+    INSERT INTO agents (id, name, workspace_id, config) VALUES (2, 'aegis', 1, '{"dispatchRuntime":"direct","dispatchModel":"local/reviewer"}');`)
+  const transport = vi.fn(async (_url: string, _init: RequestInit) => new Response(JSON.stringify({
+    choices: [{ message: { content: 'VERDICT: BLOCKED\nNOTES: awaiting owner' } }],
+  })))
+  vi.stubGlobal('fetch', transport)
+  vi.stubEnv('LOCAL_LLM_ENDPOINT', 'http://127.0.0.1:1234/v1')
+  vi.stubEnv('LOCAL_LLM_API_KEY', '')
+  try {
+    expect((await runAegisReviews()).message).toContain('1 blocked')
+    expect(JSON.parse(String(transport.mock.calls[0][1].body)).model).toBe('reviewer')
+    expect(h.callOpenClawGateway).not.toHaveBeenCalled()
+  } finally { vi.unstubAllGlobals(); vi.unstubAllEnvs() }
 })
