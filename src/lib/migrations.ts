@@ -1,3 +1,4 @@
+import { installThreads } from './thread-store'
 import { createHash } from 'crypto'
 import { readFileSync } from 'fs'
 import { join } from 'path'
@@ -1569,7 +1570,8 @@ const migrations: Migration[] = [
         CREATE INDEX IF NOT EXISTS idx_notifications_ws_unread ON notifications(workspace_id) WHERE read_at IS NULL;
       `)
     }
-  }
+  },
+  { id: '058_chat_threads', up: installThreads },
 ]
 
 export function runMigrations(db: Database.Database) {

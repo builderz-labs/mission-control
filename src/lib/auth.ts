@@ -68,6 +68,7 @@ export function safeCompare(a: string, b: string): boolean {
 }
 
 export interface User {
+  authenticatedByProxy?: true
   id: number
   username: string
   display_name: string
@@ -467,7 +468,7 @@ export function getUserFromRequest(request: Request): User | null {
       const proxyUsername = (request.headers.get(proxyAuthHeader) || '').trim()
       if (proxyUsername) {
         const user = resolveOrProvisionProxyUser(proxyUsername)
-        if (user) return { ...user, agent_name: agentName }
+        if (user) return { ...user, agent_name: agentName, authenticatedByProxy: true }
       }
     }
   }
