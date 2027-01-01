@@ -59,6 +59,7 @@ const taskFields = {
 }
 
 export const createTaskSchema = z.object({
+  chat_turn_id: z.number().int().positive().optional(),
   title: taskFields.title,
   description: taskFields.description.optional(),
   status: taskFields.status.default('inbox'),
