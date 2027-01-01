@@ -2,25 +2,27 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { AgentSquadPanelPhase3 } from './agent-squad-panel-phase3'
 import { apiFetch } from '@/lib/api-client'
+import { useMissionControl } from '@/store'
 
 const { agent } = vi.hoisted(() => ({
   agent: { id: 1, name: 'Willow', role: 'Developer', status: 'idle', last_seen: Math.floor(Date.now() / 1000) },
 }))
-vi.mock('@/store', () => ({ useMissionControl: () => ({ agents: [fixture.current ?? agent], setAgents: vi.fn() }) }))
 const fixture: { current?: typeof agent } = {}
-vi.mock('@/lib/use-smart-poll', () => ({ useSmartPoll: vi.fn() }))
+
 vi.mock('@/lib/api-client', () => ({ apiFetch: vi.fn() }))
 vi.mock('next-intl', () => ({ useTranslations: () => (key: string) => key }))
 function mockSnapshot(connections: unknown[]) {
   vi.mocked(apiFetch).mockImplementation(async path => {
     if (path === '/api/connect') return { connections }
-    return Response.json({ agents: [agent] })
+    return Response.json({ agents: [fixture.current ?? agent] })
   })
 }
 
 afterEach(() => {
   fixture.current = undefined
   cleanup()
+  useMissionControl.getState().setAgents([])
+  useMissionControl.getState().setConnection({ sseConnected: false })
   vi.resetAllMocks()
 })
 
@@ -56,6 +58,7 @@ it.each([
 })
 
 it('expires a confirmed heartbeat without another fetch', async () => {
+  useMissionControl.getState().setConnection({ sseConnected: true })
   vi.useFakeTimers()
   try {
     vi.setSystemTime(now * 1000)
@@ -77,7 +80,7 @@ it('clears prior evidence when a manual refresh fails', async () => {
   await screen.findByText(/Direct heartbeat/)
   vi.mocked(apiFetch).mockImplementation(async path => {
     if (path === '/api/connect') throw new Error('Unavailable')
-    return Response.json({ agents: [agent] })
+    return Response.json({ agents: [fixture.current ?? agent] })
   })
   fireEvent.click(screen.getByRole('button', { name: 'refresh' }))
   expect(await screen.findByText('Direct connection unknown')).toBeVisible()
@@ -90,7 +93,7 @@ it('keeps the detail report separate from the direct connection when changing st
   const opener = screen.getByRole('button', { name: 'Willow' })
   opener.focus()
   fireEvent.click(opener)
-  expect(screen.getByRole('dialog')).toContainElement(document.activeElement as HTMLElement)
+  expect(screen.getByRole('button', { name: 'Close agent details' })).toHaveFocus()
   expect(screen.getAllByText(/Direct disconnect recorded/)).toHaveLength(2)
   fireEvent.click(screen.getByRole('button', { name: 'busy' }))
   expect(await screen.findByText('Reported status: busy')).toBeVisible()
@@ -110,4 +113,40 @@ it('keeps Wake available for a configured session without implying connectivity'
   expect(screen.getByText('Reported status: busy')).toBeVisible()
   expect(screen.getByText('Direct connection unknown')).toBeVisible()
   expect(screen.getByRole('button', { name: 'wake' })).toBeEnabled()
+})
+
+it('requires an advancing heartbeat after mount and rejects replay, future, stale and restarted snapshots', async () => {
+  useMissionControl.getState().setConnection({ sseConnected: true })
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(now * 1000)
+    const snapshot = (time: number) => mockSnapshot([{ ...connection, last_heartbeat: time, updated_at: time }])
+    const check = async (time: number) => {
+      snapshot(time)
+      await act(async () => { fireEvent.click(screen.getByText('refresh')) })
+    }
+    snapshot(now)
+    const view = await act(async () => render(<AgentSquadPanelPhase3 />))
+    expect(screen.getByText('Presence unknown')).toBeVisible()
+    act(() => vi.advanceTimersByTime(2000))
+    await check(now + 2)
+    expect(screen.getByText('Presence: recent direct heartbeat')).toBeVisible()
+    await check(now + 2)
+    expect(screen.getByText('Presence unknown')).toBeVisible()
+    await check(now + 4)
+    expect(screen.getByText('Presence unknown')).toBeVisible()
+    act(() => vi.advanceTimersByTime(3000))
+    await check(now + 5)
+    expect(screen.getByText('Presence: recent direct heartbeat')).toBeVisible()
+    view.unmount()
+    await act(async () => { render(<AgentSquadPanelPhase3 />) })
+    expect(screen.getByText('Presence unknown')).toBeVisible()
+    act(() => vi.advanceTimersByTime(2000))
+    await check(now + 7)
+    expect(screen.getByText('Presence: recent direct heartbeat')).toBeVisible()
+    act(() => vi.advanceTimersByTime(601000))
+    expect(screen.getByText('Presence unknown')).toBeVisible()
+  } finally {
+    vi.useRealTimers()
+  }
 })

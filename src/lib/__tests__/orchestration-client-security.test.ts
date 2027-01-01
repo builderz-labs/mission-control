@@ -9,7 +9,8 @@ describe('Orchestration client security contract', () => {
       'utf8',
     )
 
-    expect(source.match(/apiFetch</g)).toHaveLength(7)
+    expect(source.match(/apiFetch</g)).toHaveLength(6)
+    expect(source).not.toContain("('/api/agents')")
     expect(source).toContain('`/api/workflows?id=${id}`')
     expect(source).not.toMatch(/fetch\((?:['"`])\/api\/(?:agents|spawn|workflows)/)
 

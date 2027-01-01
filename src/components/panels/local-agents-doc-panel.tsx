@@ -68,15 +68,15 @@ export function LocalAgentsDocPanel() {
   }
 
   return (
-    <div className="mt-4 mx-4 rounded-lg border border-border bg-card overflow-hidden">
-      <div className="px-4 py-3 border-b border-border flex items-center justify-between gap-3">
+    <div className="mt-4 mx-2 sm:mx-4 wrap-anywhere rounded-lg border border-border bg-card overflow-hidden">
+      <div className="px-2 sm:px-4 py-3 border-b border-border flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <h3 className="text-sm font-semibold text-foreground">{t('title')}</h3>
           <p className="text-2xs text-muted-foreground truncate">
             {data?.path || t('noPathFound')}
           </p>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap min-w-0 items-center gap-1.5 [&>button]:max-w-full [&>button]:h-auto [&>button]:min-h-7 [&>button]:whitespace-normal">
           <Button
             variant="outline"
             size="xs"

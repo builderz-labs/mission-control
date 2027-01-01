@@ -1,6 +1,8 @@
 'use client'
 
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react'
+import { useSearchParams } from 'next/navigation'
+import { useAgentRows, useAgentScope } from './agent-scope'
 import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
 import { Loader } from '@/components/ui/loader'
@@ -26,7 +28,7 @@ import {
 import { formatModelName, buildTaskStatParts } from '@/lib/agent-card-helpers'
 import { apiFetch, ApiError } from '@/lib/api-client'
 import { navigateWithFullReload } from '@/lib/full-page-navigation'
-import { useMissionControl, type Agent } from '@/store'
+import type { Agent } from '@/store'
 
 const log = createClientLogger('AgentSquadPhase3')
 
@@ -69,10 +71,25 @@ function formatUpdated(timestamp?: number) {
 }
 
 export function AgentSquadPanelPhase3() {
+  return <ScopedSquad key={useAgentScope()} />
+}
+
+function ScopedSquad() {
   const t = useTranslations('agentSquadPhase3')
-  const { agents, setAgents } = useMissionControl()
+  const { agents, publish: publishAgents, unscoped } = useAgentRows()
+  const mounted = useRef(false)
+  const pending = useRef<AbortController | null>(null)
+  const setAgents = useCallback((rows: Agent[]) => {
+    if (mounted.current) publishAgents(rows)
+  }, [publishAgents])
+  useLayoutEffect(() => {
+    mounted.current = true
+    // The global preload has no scope tag. Wait for this scope's own response.
+    publishAgents([])
+    return () => { mounted.current = false }
+  }, [publishAgents])
   const direct = useDirectConnections()
-  const [loading, setLoading] = useState(agents.length === 0)
+  const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [selectedAgent, setSelectedAgent] = useState<Agent | null>(null)
   const [showCreateModal, setShowCreateModal] = useState(false)
@@ -81,6 +98,26 @@ export function AgentSquadPanelPhase3() {
   const [syncing, setSyncing] = useState(false)
   const [syncToast, setSyncToast] = useState<string | null>(null)
   const [showHidden, setShowHidden] = useState(false)
+
+  const linkedId = useSearchParams()?.get('agentId') ?? null
+  const validLink = linkedId !== null && /^[1-9]\d*$/.test(linkedId) && Number.isSafeInteger(Number(linkedId))
+  const [resolved, setResolved] = useState<{ id: string; hidden: boolean } | null>(null)
+  const heading = useRef<HTMLHeadingElement>(null)
+  const clearLink = () => {
+    if (linkedId === null) return
+    const url = new URL(window.location.href)
+    url.searchParams.delete('agentId')
+    window.history.replaceState(null, '', url.pathname + url.search + url.hash)
+  }
+  const closeDetails = () => {
+    setSelectedAgent(null)
+    clearLink()
+    if (linkedId !== null) requestAnimationFrame(() => heading.current?.focus())
+  }
+  const openDetails = (row: Agent) => {
+    clearLink()
+    setSelectedAgent(row)
+  }
 
   // Sync agents from gateway config or local disk
   const syncFromConfig = async (source?: 'local') => {
@@ -137,22 +174,33 @@ export function AgentSquadPanelPhase3() {
 
   // Fetch agents
   const fetchAgents = useCallback(async () => {
+    if (!mounted.current) return
+    pending.current?.abort()
+    const controller = new AbortController()
+    pending.current = controller
     try {
       setError(null)
       if (agents.length === 0) setLoading(true)
 
-      const url = showHidden ? '/api/agents?show_hidden=true' : '/api/agents'
+      const url = showHidden || validLink ? '/api/agents?show_hidden=true' : '/api/agents'
       // raw:true preserves the original Response branching (apiFetch only throws on
       // 401/403/404/5xx; a 400 with {error} must still surface as before).
       // redirectOnUnauthenticated:false keeps this site's /login?next= redirect.
       let response: Response
       try {
         response = await apiFetch<Response>(url, {
+          signal: controller.signal,
           raw: true,
           redirectOnUnauthenticated: false,
         })
       } catch (apiErr) {
+        if (!mounted.current || controller.signal.aborted) return
         if (apiErr instanceof ApiError) {
+          if (apiErr.code === 'UNAUTHENTICATED' || apiErr.code === 'FORBIDDEN') {
+            setAgents([])
+            setResolved(null)
+            setSelectedAgent(null)
+          }
           if (apiErr.code === 'UNAUTHENTICATED') {
             navigateWithFullReload('/login?next=%2Fagents')
             return
@@ -175,16 +223,43 @@ export function AgentSquadPanelPhase3() {
       }
 
       const data = await response.json()
-      setAgents(data.agents || [])
+      if (!mounted.current || controller.signal.aborted) return
+      const rows: Agent[] = data.agents || []
+      // A linked result can lie beyond the first list page. Only inspect
+      // additional authorized rows when the current page is incomplete.
+      if (validLink && !rows.some(row => row.id === Number(linkedId)) && data.total > rows.length) {
+        const extra = await apiFetch<{ agent?: Agent }>(`/api/agents/${linkedId}`, {
+          signal: controller.signal, redirectOnUnauthenticated: false,
+        }).catch(() => null)
+        if (!mounted.current || controller.signal.aborted) return
+        if (extra?.agent?.id === Number(linkedId)) rows.push(extra.agent)
+      }
+      setAgents(showHidden ? rows : rows.filter(row => !row.hidden))
+      if (linkedId !== null) {
+        const match = validLink ? rows.find(row => row.id === Number(linkedId)) : undefined
+        const hidden = !!match?.hidden && !showHidden
+        setResolved({ id: linkedId, hidden })
+      }
     } catch (err) {
+      if (!mounted.current || controller.signal.aborted) return
       setError(err instanceof Error ? err.message : 'An error occurred')
     } finally {
-      setLoading(false)
+      if (pending.current === controller) pending.current = null
+      if (mounted.current && !controller.signal.aborted) setLoading(false)
     }
-  }, [agents.length, setAgents, showHidden])
+  }, [agents.length, setAgents, showHidden, linkedId, validLink])
 
   // Smart polling with visibility pause
   useSmartPoll(fetchAgents, 30000, { enabled: autoRefresh, pauseWhenSseConnected: true })
+
+  // An SSE creation or a late shell preload can replace the tagged rows.
+  // Revalidate through the scoped endpoint before trusting a different writer.
+  const observed = useRef(unscoped)
+  useEffect(() => {
+    if (observed.current === unscoped) return
+    observed.current = unscoped
+    if (unscoped) void fetchAgents()
+  }, [unscoped, fetchAgents])
 
   // Update agent status
   const updateAgentStatus = async (agentName: string, status: Agent['status'], activity?: string) => {
@@ -243,11 +318,24 @@ export function AgentSquadPanelPhase3() {
     }
   }
 
-  // Re-fetch when showHidden changes
+  // useSmartPoll owns bootstrap, including when SSE is already connected.
+  const previous = useRef({ showHidden, linkedId })
   useEffect(() => {
-    fetchAgents()
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showHidden])
+    const prior = previous.current
+    previous.current = { showHidden, linkedId }
+    if (prior.linkedId !== linkedId) {
+      pending.current?.abort()
+      if (linkedId !== null) setSelectedAgent(null)
+      setResolved(null)
+    }
+    if (prior.showHidden !== showHidden || prior.linkedId !== linkedId) {
+      void fetchAgents()
+    }
+  }, [fetchAgents, linkedId, showHidden])
+
+  const linked = resolved?.id === linkedId && validLink && !resolved.hidden
+    ? agents.find(row => row.id === Number(linkedId)) : undefined
+  const detail = linkedId === null ? selectedAgent : linked
 
   const toggleAgentHidden = async (agentId: number, hide: boolean) => {
     try {
@@ -313,16 +401,16 @@ export function AgentSquadPanelPhase3() {
   }
 
   return (
-    <div className="h-full overflow-y-auto md:flex md:flex-col">
+    <div className="min-w-0 max-w-full wrap-anywhere md:h-full md:overflow-y-auto">
       {/* Header */}
       <div className="flex flex-wrap justify-between items-center gap-3 p-4 border-b border-border shrink-0">
         <div>
-          <h2 className="text-xl font-bold text-foreground">{t('title')} ({agents.length})</h2>
+          <h2 ref={heading} tabIndex={-1} className="text-xl font-bold text-foreground">{t('title')} ({agents.length})</h2>
           <p className="text-xs text-muted-foreground" role="status">
             {direct.checked ? `Direct connections checked ${direct.checked.toLocaleString()} · Refresh to update` : 'Direct connections unknown · Refresh to check'}
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex min-w-0 flex-wrap gap-2 [&>button]:max-w-full [&>button]:h-auto [&>button]:min-h-8 [&>button]:whitespace-normal">
           <Button
             onClick={() => setAutoRefresh(!autoRefresh)}
             variant={autoRefresh ? 'success' : 'secondary'}
@@ -391,6 +479,14 @@ export function AgentSquadPanelPhase3() {
         </div>
       )}
 
+      {linkedId !== null && resolved?.id === linkedId && !linked && (
+        <div role="status" className="flex flex-wrap items-center gap-2 p-3 text-sm">
+          {resolved.hidden ? 'This agent is hidden by the current filter.' : 'Agent unavailable in this list.'}
+          {resolved.hidden && <Button onClick={() => setShowHidden(true)}>Show agent</Button>}
+          <Button variant="ghost" onClick={closeDetails}>Dismiss</Button>
+        </div>
+      )}
+
       {/* Agent Grid */}
       <div className="p-4 md:flex-1 md:overflow-y-auto">
         {agents.length === 0 ? (
@@ -416,18 +512,18 @@ export function AgentSquadPanelPhase3() {
                 <div
                   key={agent.id}
                   className="group relative overflow-hidden rounded-xl border border-border/70 bg-card p-4 transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-border hover:shadow-lg cursor-pointer"
-                  onClick={() => setSelectedAgent(agent)}
+                  onClick={() => openDetails(agent)}
                 >
                   {/* Header: avatar + name + status */}
                   <div className="flex items-start justify-between mb-2">
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2.5 min-w-0">
                       <AgentAvatar name={agent.name} size="md" />
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <h3 className="min-w-0 font-semibold text-foreground">
-                            <button className="block max-w-full truncate text-left hover:underline" onClick={event => {
+                            <button className="block max-w-full wrap-anywhere text-left hover:underline" onClick={event => {
                               event.stopPropagation()
-                              setSelectedAgent(agent)
+                              openDetails(agent)
                             }}>{agent.name}</button>
                           </h3>
                           {agent.hidden ? <span className="text-xs text-muted-foreground">hidden</span> : null}
@@ -443,7 +539,7 @@ export function AgentSquadPanelPhase3() {
                             </span>
                           )}
                         </div>
-                        <p className="text-xs text-muted-foreground truncate">
+                        <p className="text-xs text-muted-foreground wrap-anywhere">
                           {agent.role}{modelName && <> · <span className="font-mono text-muted-foreground/80">{modelName}</span></>}
                         </p>
                       </div>
@@ -489,7 +585,7 @@ export function AgentSquadPanelPhase3() {
                       <Button
                         onClick={(e) => {
                           e.stopPropagation()
-                          setSelectedAgent(agent)
+                          openDetails(agent)
                           setShowQuickSpawnModal(true)
                         }}
                         size="xs"
@@ -519,12 +615,13 @@ export function AgentSquadPanelPhase3() {
       </div>
 
       {/* Agent Detail Modal */}
-      {selectedAgent && !showQuickSpawnModal && (
+      {detail && !showQuickSpawnModal && (
         <AgentDetailModalPhase3
           checked={direct.checked}
-          record={direct.records?.get(selectedAgent.id)}
-          agent={selectedAgent}
-          onClose={() => setSelectedAgent(null)}
+          record={direct.records?.get(detail.id)}
+          key={detail.id}
+          agent={detail}
+          onClose={closeDetails}
           onUpdate={fetchAgents}
           onStatusUpdate={updateAgentStatus}
           onWakeAgent={wakeAgent}
@@ -617,6 +714,7 @@ function AgentDetailModalPhase3({
   }, [showDeleteMenu, deleteBusy])
 
   useEffect(() => {
+    if (editing) return
     setAgentState(agent as Agent & { config?: any; working_memory?: string })
     setFormData({
       role: agent.role,
@@ -625,7 +723,7 @@ function AgentDetailModalPhase3({
       working_memory: (agent as any).working_memory || '',
       model: (() => { const p = (agent as any).config?.model?.primary; return (typeof p === 'string' ? p : p?.primary) || '' })(),
     })
-  }, [agent])
+  }, [agent, editing])
 
   useEffect(() => {
     const loadCanonicalAgentData = async () => {
@@ -866,7 +964,7 @@ function AgentDetailModalPhase3({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-md flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-md flex items-center justify-center p-2 sm:p-4"
       onClick={onClose}
     >
       <div
@@ -880,20 +978,31 @@ function AgentDetailModalPhase3({
         {/* Modal Header */}
         <div className="px-3 pt-3 md:px-5 md:pt-5 pb-0 border-b border-border">
           <div className="flex flex-wrap justify-between items-center gap-2 mb-4">
-            <div className="flex items-center gap-3 min-w-0 max-w-full">
+            <div className="flex flex-wrap items-center gap-3 min-w-0 max-w-full">
               <AgentAvatar name={agent.name} size="md" />
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <h3 className="text-lg font-semibold text-foreground leading-tight truncate">{agentState.name}</h3>
+                  <h3 className="text-lg font-semibold text-foreground leading-tight wrap-anywhere">{agentState.name}</h3>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 mt-0.5">
                   <span className="text-sm text-muted-foreground wrap-anywhere">{agentState.role}</span>
-                  <span className="text-xs text-muted-foreground/60">·</span>
+                  <span className="hidden sm:inline text-xs text-muted-foreground/60">·</span>
                   <span className="text-xs text-muted-foreground wrap-anywhere">Updated {formatUpdated(agentState.updated_at)}</span>
                 </div>
               </div>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="ml-auto flex items-center gap-1.5">
+              <Button
+                onClick={onClose}
+                aria-label="Close agent details"
+                variant="ghost"
+                size="icon-sm"
+                className="text-muted-foreground hover:text-foreground"
+              >
+                <svg className="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+                  <path d="M4 4l8 8M12 4l-8 8" />
+                </svg>
+              </Button>
               <div className="relative" ref={deleteMenuRef}>
                 <Button
                   variant="ghost"
@@ -939,17 +1048,6 @@ function AgentDetailModalPhase3({
                   </div>
                 )}
               </div>
-              <Button
-                onClick={onClose}
-                aria-label="Close agent details"
-                variant="ghost"
-                size="icon-sm"
-                className="text-muted-foreground hover:text-foreground"
-              >
-                <svg className="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-                  <path d="M4 4l8 8M12 4l-8 8" />
-                </svg>
-              </Button>
             </div>
           </div>
 
