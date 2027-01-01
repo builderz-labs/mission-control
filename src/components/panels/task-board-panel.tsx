@@ -794,9 +794,13 @@ export function TaskBoardPanel() {
     return agent?.name || sessionKey || 'Unassigned'
   }
 
+  // The shell column has min-height: 100%, not a definite height. A percentage
+  // flex basis would size the viewport from the lane's own virtual spacers.
+  const panelClass = 'h-full flex-[1_0_0px] min-h-0 min-w-0 flex flex-col overflow-y-auto'
+
   if (loading || (!currentRows && !error)) {
     return (
-      <div className="h-full min-w-0 flex flex-col overflow-y-auto" role="status" aria-live="polite">
+      <div className={panelClass} role="status" aria-live="polite">
         <div className="flex flex-wrap justify-between items-center gap-2 p-3 sm:p-4 border-b border-border shrink-0">
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-3">
             <div className="h-7 w-28 bg-surface-1 rounded-md animate-pulse" />
@@ -835,7 +839,7 @@ export function TaskBoardPanel() {
   }
 
   return (
-    <div className="h-full min-w-0 flex flex-col overflow-y-auto">
+    <div className={panelClass}>
       {/* Header */}
       <div className="flex flex-wrap justify-between items-center gap-2 p-3 sm:p-4 border-b border-border shrink-0">
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-3">
