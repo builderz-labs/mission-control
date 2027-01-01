@@ -64,6 +64,8 @@
     "firstTimeSetupOnly": "このページは初回セットアップ時のみ利用可能です。",
     "checkingSetupStatus": "セットアップ状態を確認中...",
     "setupFailed": "セットアップに失敗しました",
+    "setupUnconfirmed": "アカウントの作成を確認できませんでした。再送信せずに、もう一度状態を確認してください。",
+    "checkSetupStatus": "セットアップ状況を確認",
     "failedToCheckSetup": "セットアップ状態の確認に失敗しました",
     "validatingCredentials": "資格情報を検証中",
     "creatingAdminAccount": "管理者アカウントを作成中",

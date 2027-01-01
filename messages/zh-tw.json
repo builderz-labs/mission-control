@@ -64,6 +64,8 @@
     "firstTimeSetupOnly": "此頁面僅在首次設定時可用。",
     "checkingSetupStatus": "正在檢查設定狀態...",
     "setupFailed": "設定失敗",
+    "setupUnconfirmed": "無法確認帳號是否已建立。請再次檢查狀態，不要重複送出。",
+    "checkSetupStatus": "檢查設定狀態",
     "failedToCheckSetup": "無法檢查設定狀態",
     "validatingCredentials": "正在驗證憑據",
     "creatingAdminAccount": "正在建立管理員帳戶",

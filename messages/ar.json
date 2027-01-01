@@ -64,6 +64,8 @@
     "firstTimeSetupOnly": "هذه الصفحة متاحة فقط أثناء الإعداد الأولي.",
     "checkingSetupStatus": "جارٍ التحقق من حالة الإعداد...",
     "setupFailed": "فشل الإعداد",
+    "setupUnconfirmed": "تعذّر تأكيد إنشاء الحساب. تحقّق من الحالة مجددًا دون إعادة إرسال الطلب.",
+    "checkSetupStatus": "التحقّق من حالة الإعداد",
     "failedToCheckSetup": "فشل التحقق من حالة الإعداد",
     "validatingCredentials": "جارٍ التحقق من بيانات الاعتماد",
     "creatingAdminAccount": "جارٍ إنشاء حساب المسؤول",

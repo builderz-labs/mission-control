@@ -64,6 +64,8 @@
     "firstTimeSetupOnly": "此页面仅在首次设置时可用。",
     "checkingSetupStatus": "正在检查设置状态...",
     "setupFailed": "设置失败",
+    "setupUnconfirmed": "无法确认账户是否已创建。请再次检查状态，不要重复提交。",
+    "checkSetupStatus": "检查设置状态",
     "failedToCheckSetup": "无法检查设置状态",
     "validatingCredentials": "正在验证凭据",
     "creatingAdminAccount": "正在创建管理员账户",

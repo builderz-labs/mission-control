@@ -64,6 +64,8 @@
     "firstTimeSetupOnly": "Esta página solo está disponible durante la configuración inicial.",
     "checkingSetupStatus": "Verificando estado de configuración...",
     "setupFailed": "Error en la configuración",
+    "setupUnconfirmed": "No pudimos confirmar la creación de la cuenta. Consulta el estado sin volver a enviar la solicitud.",
+    "checkSetupStatus": "Consultar el estado de la configuración",
     "failedToCheckSetup": "Error al verificar el estado de configuración",
     "validatingCredentials": "Validando credenciales",
     "creatingAdminAccount": "Creando cuenta de administrador",

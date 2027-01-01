@@ -64,6 +64,8 @@
     "firstTimeSetupOnly": "Diese Seite ist nur bei der Ersteinrichtung verfügbar.",
     "checkingSetupStatus": "Einrichtungsstatus wird überprüft...",
     "setupFailed": "Einrichtung fehlgeschlagen",
+    "setupUnconfirmed": "Die Kontoerstellung konnte nicht bestätigt werden. Prüfe den Status erneut, ohne das Formular erneut zu senden.",
+    "checkSetupStatus": "Einrichtungsstatus prüfen",
     "failedToCheckSetup": "Einrichtungsstatus konnte nicht überprüft werden",
     "validatingCredentials": "Anmeldedaten werden überprüft",
     "creatingAdminAccount": "Administratorkonto wird erstellt",

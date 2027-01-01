@@ -64,6 +64,8 @@
     "firstTimeSetupOnly": "This page is only available during first-time setup.",
     "checkingSetupStatus": "Checking setup status...",
     "setupFailed": "Setup failed",
+    "setupUnconfirmed": "We couldn’t confirm account creation. Check the status again without resubmitting.",
+    "checkSetupStatus": "Check setup status",
     "failedToCheckSetup": "Failed to check setup status",
     "validatingCredentials": "Validating credentials",
     "creatingAdminAccount": "Creating admin account",
