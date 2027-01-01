@@ -107,6 +107,12 @@ export async function POST(request: Request) {
     return response
   } catch (error) {
     logger.error({ err: error }, 'Setup error')
-    return NextResponse.json({ error: 'Failed to create admin account' }, { status: 500 })
+    // Correlate a completed handler failure with this specific submission.
+    // Generic gateway errors cannot confirm that processing has finished.
+    const attempt = request.headers.get('x-setup-attempt')
+    return NextResponse.json({
+      error: 'Failed to create admin account',
+      failedSetupAttempt: attempt && /^[a-f0-9]{32}$/.test(attempt) ? attempt : undefined,
+    }, { status: 500 })
   }
 }
