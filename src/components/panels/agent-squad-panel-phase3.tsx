@@ -576,7 +576,7 @@ function ScopedSquad() {
                           }}
                           size="xs"
                           variant="ghost"
-                          className="h-6 px-2 text-xs text-cyan-300 hover:bg-cyan-500/15 hover:text-cyan-200"
+                          className="h-6 text-foreground"
                           title="Wake agent via session"
                         >
                           {t('wake')}
@@ -590,7 +590,7 @@ function ScopedSquad() {
                         }}
                         size="xs"
                         variant="ghost"
-                        className="h-6 px-2 text-xs text-blue-300 hover:bg-blue-500/15 hover:text-blue-200"
+                        className="h-6 text-foreground"
                       >
                         {t('spawn')}
                       </Button>
@@ -601,7 +601,7 @@ function ScopedSquad() {
                         }}
                         size="xs"
                         variant="ghost"
-                        className="h-6 px-2 text-xs text-slate-400 hover:bg-slate-500/15 hover:text-slate-300"
+                        className="h-6 text-foreground"
                       >
                         {agent.hidden ? 'Unhide' : 'Hide'}
                       </Button>
