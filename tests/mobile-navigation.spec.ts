@@ -4,6 +4,8 @@ test.use({ viewport: { width: 320, height: 640 }, hasTouch: true, locale: 'en-US
 
 test('mobile navigation keeps Overview on one line at 200% text size', async ({ page }) => {
   const login = await page.request.post('/api/auth/login', {
+    // Give this synthetic browser its own login budget, independent of CSRF and login-flow tests.
+    headers: { 'x-real-ip': '192.0.2.76' },
     data: {
       username: process.env.AUTH_USER || 'testadmin',
       password: process.env.AUTH_PASS || 'testpass1234!',
