@@ -1340,13 +1340,15 @@ function claimTask(
 
 const claimFilter = "json_extract(metadata, '$.dispatch_claim') = ?"
 
+const ownerFilter = `${claimFilter} AND assigned_to IS ?
+  AND workspace_id IN (SELECT id FROM workspaces WHERE isolation = 'shared')`
+
 // Gateway connection may take longer than the claim remains valid.
-function ownsClaim(db: Database.Database, task: { id: number; workspace_id: number },
+function ownsClaim(db: Database.Database, task: { id: number; workspace_id: number; assigned_to: string | null },
   status: 'in_progress' | 'quality_review', claimId: string) {
   return () => !!db.prepare(`
-    SELECT 1 FROM tasks WHERE id = ? AND workspace_id = ? AND status = ? AND ${claimFilter}
-      AND workspace_id IN (SELECT id FROM workspaces WHERE isolation = 'shared')
-  `).get(task.id, task.workspace_id, status, claimId)
+    SELECT 1 FROM tasks WHERE id = ? AND workspace_id = ? AND status = ? AND ${ownerFilter}
+  `).get(task.id, task.workspace_id, status, claimId, task.assigned_to)
 }
 
 // A late acknowledgement can supply evidence for manual reconciliation.
@@ -1664,8 +1666,8 @@ export async function runAegisReviews(): Promise<{ ok: boolean; message: string 
       logger.error({ taskId: task.id, err }, 'Aegis review failed')
 
       // Revert to review so it can be retried
-      const update = db.prepare(`UPDATE tasks SET status = ?, updated_at = ? WHERE id = ? AND workspace_id = ? AND status = 'quality_review' AND ${claimFilter}`)
-        .run('review', Math.floor(Date.now() / 1000), task.id, task.workspace_id, claimId)
+      const update = db.prepare(`UPDATE tasks SET status = ?, updated_at = ? WHERE id = ? AND workspace_id = ? AND status = 'quality_review' AND ${ownerFilter}`)
+        .run('review', Math.floor(Date.now() / 1000), task.id, task.workspace_id, claimId, task.assigned_to)
       if (!update.changes) continue
 
       eventBus.broadcast('task.status_changed', {
@@ -2101,8 +2103,8 @@ export async function dispatchAssignedTasks(): Promise<{ ok: boolean; message: s
       if (newAttempts >= maxDispatchRetries) {
         const failureMessage = `Dispatch failed ${newAttempts} times. Last: ${errorMsg.substring(0, 5000)}`
         // Too many failures — move to failed
-        const update = db.prepare(`UPDATE tasks SET status = ?, error_message = ?, dispatch_attempts = ?, updated_at = ? WHERE id = ? AND workspace_id = ? AND status = 'in_progress' AND ${claimFilter}`)
-          .run('failed', failureMessage, newAttempts, Math.floor(Date.now() / 1000), task.id, task.workspace_id, claimId)
+        const update = db.prepare(`UPDATE tasks SET status = ?, error_message = ?, dispatch_attempts = ?, updated_at = ? WHERE id = ? AND workspace_id = ? AND status = 'in_progress' AND ${ownerFilter}`)
+          .run('failed', failureMessage, newAttempts, Math.floor(Date.now() / 1000), task.id, task.workspace_id, claimId, task.assigned_to)
         if (!update.changes) continue
 
         eventBus.broadcast('task.status_changed', {
@@ -2116,8 +2118,8 @@ export async function dispatchAssignedTasks(): Promise<{ ok: boolean; message: s
         syncAndEscalateIfFailed(task, 'failed', `Dispatch failed ${newAttempts} times`, newAttempts)
       } else {
         // Revert to assigned so it can be retried on the next tick
-        const update = db.prepare(`UPDATE tasks SET status = ?, error_message = ?, dispatch_attempts = ?, updated_at = ? WHERE id = ? AND workspace_id = ? AND status = 'in_progress' AND ${claimFilter}`)
-          .run('assigned', errorMsg.substring(0, 5000), newAttempts, Math.floor(Date.now() / 1000), task.id, task.workspace_id, claimId)
+        const update = db.prepare(`UPDATE tasks SET status = ?, error_message = ?, dispatch_attempts = ?, updated_at = ? WHERE id = ? AND workspace_id = ? AND status = 'in_progress' AND ${ownerFilter}`)
+          .run('assigned', errorMsg.substring(0, 5000), newAttempts, Math.floor(Date.now() / 1000), task.id, task.workspace_id, claimId, task.assigned_to)
         if (!update.changes) continue
 
         eventBus.broadcast('task.status_changed', {

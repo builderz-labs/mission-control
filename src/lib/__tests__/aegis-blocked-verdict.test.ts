@@ -372,6 +372,43 @@ describe('Aegis blocked verdict', () => {
     expect(task()).toMatchObject({ status: 'awaiting_owner', error_message: 'Need access' })
   })
 
+  it.each(['assigned', 'review'])('stops a %s handshake after reassignment without charging the new worker', async status => {
+    h.db.prepare('UPDATE tasks SET status = ?').run(status)
+    const checks: boolean[] = []
+    h.callOpenClawGateway.mockImplementationOnce(async (_method, _params, _timeout, options) => {
+      checks.push(options.beforeSend())
+      h.db.exec("UPDATE tasks SET assigned_to = 'new-worker'")
+      checks.push(options.beforeSend())
+      throw new GatewayNotSentError('claim changed')
+    })
+    if (status === 'review') await runAegisReviews()
+    else await dispatchAssignedTasks()
+    expect(checks).toEqual([true, false])
+    expect(task()).toMatchObject({
+      status: status === 'review' ? 'quality_review' : 'in_progress', dispatch_attempts: 1, error_message: null,
+    })
+  })
+
+  it.each([1, 4])('guards the failure write itself after %i prior attempts', async attempts => {
+    h.db.prepare("UPDATE tasks SET status = 'assigned', dispatch_attempts = ?").run(attempts)
+    h.callOpenClawGateway.mockImplementationOnce(async () => {
+      const prepare = h.db.prepare.bind(h.db)
+      const spy = vi.spyOn(h.db, 'prepare').mockImplementation((...args: unknown[]) => {
+        if (String(args[0]).includes('UPDATE tasks')) {
+          spy.mockRestore()
+          const other = new Database(join(directory, 'tasks.db'))
+          other.exec("UPDATE tasks SET assigned_to = 'new-worker'")
+          other.close()
+        }
+        return prepare(...args)
+      })
+      throw new GatewayNotSentError('timeout')
+    })
+    await dispatchAssignedTasks()
+    expect(h.db.prepare('SELECT assigned_to FROM tasks').get()).toEqual({ assigned_to: 'new-worker' })
+    expect(task()).toEqual({ status: 'in_progress', dispatch_attempts: attempts, error_message: null })
+  })
+
   it('still retries a confirmed pre-send handshake failure', async () => {
     h.db.exec("UPDATE tasks SET status = 'assigned'")
     h.callOpenClawGateway.mockRejectedValueOnce(new GatewayNotSentError('timeout'))
