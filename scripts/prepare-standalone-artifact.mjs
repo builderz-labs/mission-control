@@ -1,4 +1,4 @@
-import { access, mkdir, readdir, rm } from 'node:fs/promises'
+import { access, cp, mkdir, readdir, rm } from 'node:fs/promises'
 import path from 'node:path'
 
 const root = path.resolve('.next/standalone')
@@ -44,5 +44,13 @@ for (const entry of await readdir(path.join(root, 'ops', 'templates'))) {
   }
 }
 await mkdir(path.dirname(schemaPath), { recursive: true })
+
+// A raw standalone launch needs the same worker, icons and client chunks
+// as Docker and start-standalone.sh. Never merge assets from older builds.
+for (const directory of ['public', '.next/static']) {
+  const target = path.join(root, directory)
+  await rm(target, { recursive: true, force: true })
+  await cp(directory, target, { recursive: true })
+}
 
 console.log('Prepared standalone artifact with release-only repository files')

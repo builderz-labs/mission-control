@@ -68,6 +68,8 @@ Use the hardened Compose overlay for a network-accessible deployment:
 docker compose -f docker-compose.yml -f docker-compose.hardened.yml up -d
 ```
 
+To add the dashboard to your desktop or phone, see [Install Mission Control](docs/install-app.md).
+
 The [deployment guide](docs/deployment.md) covers persistent data, TLS termination,
 gateway connectivity, and standalone builds.
 

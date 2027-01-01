@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react'
 import { useTranslations } from 'next-intl'
+import { InstallApp } from '@/components/install-app'
 import { Button } from '@/components/ui/button'
 import { LanguageSwitcherSelect } from '@/components/ui/language-switcher'
 import { useMissionControl } from '@/store'
@@ -855,7 +856,10 @@ export function SettingsPanel() {
 
       {/* Interface Mode (General tab) */}
       {activeCategory === 'general' && (
-        <InterfaceModeSelector />
+        <>
+          <InstallApp />
+          <InterfaceModeSelector />
+        </>
       )}
 
       {/* Settings list for active category */}
