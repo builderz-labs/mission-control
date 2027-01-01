@@ -282,7 +282,7 @@ it.each([
 
   act(() => sources[0].onerror())
   await advance(1000)
-  act(() => sources[1].onopen())
+  await act(async () => sources[1].onopen())
   expect(request.mock.calls.map(([url]) => url)).toEqual([...paths, ...paths])
   expect(request.mock.calls.slice(0, paths.length).every(([, options]) => options?.signal?.aborted)).toBe(true)
   await act(async () => { pending.slice(paths.length).forEach(resolve => resolve(Response.json(2))) })
@@ -318,4 +318,46 @@ it('cancels the initial SSE wait on a scope reset or explicit refresh', async ()
   expect(hook.result.current.data).toBe(1)
   await advance(20)
   expect(request.mock.calls.map(([url]) => url)).toEqual(['/api/agents?show_hidden=true'])
+})
+
+it('coalesces simultaneous recoveries per filter and keeps stale data marked until success', async () => {
+  initial.setConnection({ isConnected: true, sseConnected: true })
+  const agents = renderHook(() => useSharedRead<number>('/api/agents', null))
+  renderHook(() => useSharedRead<number>('/api/agents', null))
+  const hidden = renderHook(() => useSharedRead<number>('/api/agents?show_hidden=true', null))
+  await settle()
+  act(() => initial.setConnection({ sseConnected: false, isConnected: false }))
+  const stale = agents.result.current.isStale
+  let finish!: (response: Response) => void
+  request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  await act(async () => {
+    initial.setConnection({ isConnected: true })
+    initial.setConnection({ sseConnected: true })
+  })
+  expect(request.mock.calls.map(([url]) => url)).toEqual([
+    '/api/agents', '/api/agents?show_hidden=true', '/api/agents', '/api/agents?show_hidden=true',
+  ])
+  expect(stale).toBe(true)
+  expect(agents.result.current.isStale).toBe(true)
+  expect(agents.result.current.data).toBe(1)
+  expect(hidden.result.current.isStale).toBe(false)
+  await act(async () => { finish(Response.json(3)) })
+  expect(agents.result.current.isStale).toBe(false)
+  expect(agents.result.current.data).toBe(3)
+  expect(request.mock.calls.every(([, options]) => !options?.method || options.method === 'GET')).toBe(true)
+})
+
+it.each(['sseConnected', 'isConnected'] as const)('recovers once from independent %s loss', async flag => {
+  initial.setConnection({ isConnected: true, sseConnected: true })
+  const hook = renderHook(() => useSharedRead<number>(path, null))
+  await settle()
+  act(() => initial.setConnection({ [flag]: false }))
+  expect(hook.result.current.isStale).toBe(true)
+  request.mockResolvedValueOnce(Response.json({}, { status: 503 }))
+  await act(async () => initial.setConnection({ [flag]: true }))
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(hook.result.current.isStale).toBe(true)
+  await act(async () => { await hook.result.current.refresh() })
+  expect(hook.result.current.isStale).toBe(false)
+  expect(hook.result.current.data).toBe(3)
 })

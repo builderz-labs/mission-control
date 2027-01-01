@@ -5,8 +5,8 @@ import { type CurrentUser, useMissionControl } from '@/store'
 import { ApiError, apiFetch } from './api-client'
 
 type Listener = () => void
-type Snapshot = { data: unknown; error: Error | null }
-const empty: Snapshot = { data: undefined, error: null }
+type Snapshot = { data: unknown; error: Error | null; isStale: boolean }
+const empty: Snapshot = { data: undefined, error: null, isStale: false }
 const reads = new Map<string, SharedRead>()
 const observers = new Set<Listener>()
 let revision = 0
@@ -19,6 +19,8 @@ class SharedRead {
   private timer?: ReturnType<typeof setInterval>
   private interval?: number
   private pending?: AbortController
+  private recoveryQueued = false
+  private lostDuringRead = false
   private bootstrapTimer?: ReturnType<typeof setTimeout>
   private deadline?: ReturnType<typeof setTimeout>
 
@@ -38,7 +40,28 @@ class SharedRead {
     }, interval)
   }
 
+  markStale() {
+    this.lostDuringRead = true
+    if (this.snapshot.data === undefined || this.snapshot.isStale) return
+    this.snapshot = { ...this.snapshot, isStale: true }
+    this.listeners.forEach((_, notify) => notify())
+  }
+
+  recover() {
+    this.markStale()
+    this.stop()
+    if (document.hidden) return
+    this.schedule()
+    // Both transports can recover in the same turn. Fence old reads now,
+    // then issue one GET after all synchronous connection updates.
+    this.recoveryQueued = true
+    void Promise.resolve().then(() => {
+      if (this.recoveryQueued) void this.refresh()
+    })
+  }
+
   stop() {
+    this.recoveryQueued = false
     clearTimeout(this.bootstrapTimer)
     clearInterval(this.timer)
     this.interval = undefined
@@ -48,7 +71,7 @@ class SharedRead {
   }
 
   bootstrap() {
-    if (this.pending || this.snapshot !== empty || document.hidden || reads.get(this.path) !== this) return
+    if (this.recoveryQueued || this.pending || this.snapshot !== empty || document.hidden || reads.get(this.path) !== this) return
     // Give the initial SSE handshake one frame budget to start the snapshot.
     // If it takes longer, fetch anyway. A later open must replace that read
     // because SSE cannot replay changes that occurred before it connected.
@@ -61,6 +84,8 @@ class SharedRead {
 
   async refresh() {
     if (document.hidden || reads.get(this.path) !== this) return
+    this.recoveryQueued = false
+    this.lostDuringRead = false
     clearTimeout(this.bootstrapTimer)
     clearTimeout(this.deadline)
     this.pending?.abort()
@@ -69,17 +94,19 @@ class SharedRead {
     this.deadline = setTimeout(() => {
       request.abort()
       this.pending = undefined
-      this.snapshot = { data: this.snapshot.data, error: new Error('Shared read timed out') }
+      this.snapshot = { data: this.snapshot.data, error: new Error('Shared read timed out'), isStale: this.snapshot.data !== undefined }
       this.listeners.forEach((_, notify) => notify())
     }, 30_000)
     try {
       const data = await apiFetch(this.path, { signal: request.signal, cache: 'no-store' })
       if (request.signal.aborted) return
-      this.snapshot = { data, error: null }
+      this.snapshot = { data, error: null, isStale: this.lostDuringRead }
     } catch (error) {
       if (request.signal.aborted) return
+      const data = error instanceof ApiError && error.status >= 400 && error.status < 500 ? undefined : this.snapshot.data
       this.snapshot = {
-        data: error instanceof ApiError && error.status >= 400 && error.status < 500 ? undefined : this.snapshot.data,
+        data,
+        isStale: data !== undefined,
         error: error instanceof Error ? error : new Error(String(error)),
       }
     }
@@ -103,13 +130,7 @@ function expire() {
 }
 
 function resnapshot() {
-  reads.forEach(read => {
-    read.stop()
-    if (!document.hidden) {
-      read.schedule()
-      void read.refresh()
-    }
-  })
+  reads.forEach(read => read.recover())
 }
 
 // Observe transitions synchronously, including A -> B -> A within a React batch.
@@ -124,6 +145,9 @@ function observeScope(notify: Listener) {
       } else if ((next.connection.isConnected && !prev.connection.isConnected) ||
                  (next.connection.sseConnected && !prev.connection.sseConnected)) {
         resnapshot()
+      } else if ((!next.connection.isConnected && prev.connection.isConnected) ||
+                 (!next.connection.sseConnected && prev.connection.sseConnected)) {
+        reads.forEach(read => read.markStale())
       }
     })
     document.addEventListener('visibilitychange', resnapshot)
@@ -187,10 +211,10 @@ export function useSharedRead<T>(path: string | null, intervalMs: number | null)
     }
   }, [path, scope])
 
-  const { data, error } = useSyncExternalStore(subscribe,
+  const { data, error, isStale } = useSyncExternalStore(subscribe,
     () => (path && scope === revision && reads.get(path)?.snapshot) || empty, serverSnapshot)
   const refresh = useCallback(() => {
     if (path && scope === revision) return reads.get(path)?.refresh()
   }, [path, scope])
-  return { data: data as T | undefined, error, refresh }
+  return { data: data as T | undefined, error, isStale, refresh }
 }
