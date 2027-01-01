@@ -18,6 +18,7 @@ interface SearchResult {
   type: string
   id: number
   title: string
+  project_id?: number | null
   subtitle?: string
   excerpt?: string
   created_at: number
@@ -49,13 +50,16 @@ function searchScope() {
 }
 
 export function HeaderBar() {
-  const { connection, sessions, unreadNotificationCount, activeTenant, activeProject, dashboardMode } = useMissionControl()
+  const { connection, sessions, unreadNotificationCount, currentUser, activeTenant, activeProject, dashboardMode } = useMissionControl()
   const { isConnected, reconnect } = useWebSocket()
   const navigateToPanel = useNavigateToPanel()
   const prefetchPanel = usePrefetchPanel()
   const th = useTranslations('header')
 
   const tc = useTranslations('common')
+  const board = useTranslations('taskBoard')
+  const workspace = currentUser?.workspace_id ?? 1
+  const workspaceLabel = `${th('workspace')} #${workspace}`
   const activeSessions = sessions.filter(s => s.active).length
 
   // Search state
@@ -65,12 +69,13 @@ export function HeaderBar() {
   const [searchLoading, setSearchLoading] = useState(false)
   const [searchFailed, setSearchFailed] = useState(false)
   const openedScope = useRef('')
-  const scope = searchScope()
+  const composingQuery = useRef(false)
   const [selectedIndex, setSelectedIndex] = useState(0)
   const searchRef = useRef<HTMLDialogElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const resultButtonRefs = useRef<Array<HTMLButtonElement | null>>([])
   const searchVersion = useRef(0)
+  const pendingSearch = useRef<AbortController | null>(null)
   const searchTimeoutRef = useRef<ReturnType<typeof setTimeout>>(undefined)
   const getQuickNavResults = useCallback((q: string): SearchResult[] => {
     const normalized = q.trim().toLowerCase()
@@ -117,20 +122,31 @@ export function HeaderBar() {
   const invalidateSearch = useCallback(() => {
     clearTimeout(searchTimeoutRef.current)
     searchVersion.current++
+    pendingSearch.current?.abort()
   }, [])
 
   // Never apply an old result to an identically numbered row in another context.
   useLayoutEffect(() => {
-    if (searchOpen && openedScope.current !== scope) {
+    if (!searchOpen) return
+    // Observe synchronous A → B → A switches even when React batches both renders.
+    const checkScope = () => {
+      if (openedScope.current === searchScope()) return
+      invalidateSearch()
       searchRef.current?.close()
       setSearchOpen(false)
     }
-    return invalidateSearch
-  }, [scope, searchOpen, invalidateSearch])
+    const unsubscribe = useMissionControl.subscribe(checkScope)
+    checkScope()
+    return () => {
+      unsubscribe()
+      invalidateSearch()
+    }
+  }, [searchOpen, invalidateSearch])
 
   const openCommandPalette = useCallback(() => {
     if (hasOpenLayer()) return
     openedScope.current = searchScope()
+    composingQuery.current = false
     setSearchFailed(false)
     setSearchQuery('')
     setSearchLoading(false)
@@ -169,7 +185,7 @@ export function HeaderBar() {
     const handler = (e: KeyboardEvent) => {
       if (e.defaultPrevented || composing(e)) return
       if (searchOpen) {
-        if (e.target !== searchInputRef.current || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return
+        if (composingQuery.current || e.target !== searchInputRef.current || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return
         if (e.key === 'Home' || e.key === 'End') {
           e.preventDefault()
           setSelectedIndex(e.key === 'Home' ? 0 : Math.max(0, searchResults.length - 1))
@@ -177,7 +193,7 @@ export function HeaderBar() {
           e.preventDefault()
           const delta = e.key === 'ArrowDown' ? 1 : -1
           setSelectedIndex(Math.max(0, Math.min(selectedIndex + delta, searchResults.length - 1)))
-        } else if (e.key === 'Enter' && !e.repeat && !searchLoading && searchResults[selectedIndex]) {
+        } else if (e.key === 'Enter' && !e.repeat && searchResults[selectedIndex]) {
           e.preventDefault()
           handleResultClick(searchResults[selectedIndex])
         }
@@ -191,7 +207,7 @@ export function HeaderBar() {
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [handleResultClick, openCommandPalette, searchOpen, searchLoading, searchResults, selectedIndex])
+  }, [handleResultClick, openCommandPalette, searchOpen, searchResults, selectedIndex])
 
   useEffect(() => {
     const dialog = searchRef.current
@@ -216,43 +232,40 @@ export function HeaderBar() {
     resultButtonRefs.current[selectedIndex]?.scrollIntoView({ block: 'nearest' })
   }, [searchOpen, selectedIndex, searchResults])
 
-  const doSearch = useCallback(async (q: string, version: number) => {
-    const quickResults = getQuickNavResults(q)
-    if (q.trim().length < 2) {
-      setSearchResults(quickResults)
-      setSelectedIndex(0)
-      return
-    }
-    setSearchLoading(true)
-    try {
-      const res = await fetch(`/api/search?q=${encodeURIComponent(q)}&limit=12`)
-      if (!res.ok) throw new Error('Search unavailable')
-      const data = await res.json()
-      if (!Array.isArray(data.results)) throw new Error('Missing search results')
-      if (version !== searchVersion.current) return
-      const entityResults: SearchResult[] = data.results.map((r: SearchResult) => ({ ...r, source: 'entity' }))
-      const merged = [...quickResults, ...entityResults].slice(0, 16)
-      setSearchResults(merged)
-      setSelectedIndex(0)
-    } catch {
-      if (version !== searchVersion.current) return
-      setSearchFailed(true)
-      setSearchResults(quickResults)
-      setSelectedIndex(0)
-    } finally {
-      if (version === searchVersion.current) setSearchLoading(false)
-    }
-  }, [getQuickNavResults])
-
   const handleSearchInput = (value: string) => {
+    invalidateSearch()
+    const version = searchVersion.current
+    const query = value.trim()
+    const quickResults = getQuickNavResults(query)
     setSearchFailed(false)
     setSearchQuery(value)
     setSelectedIndex(0)
-    if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current)
-    const version = ++searchVersion.current
-    setSearchLoading(value.trim().length >= 2)
-    if (value.trim().length < 2) void doSearch(value, version)
-    else searchTimeoutRef.current = setTimeout(() => doSearch(value, version), 250)
+    setSearchResults(quickResults)
+    const shouldFetch = !composingQuery.current && query.length >= 2
+    setSearchLoading(shouldFetch)
+    if (!shouldFetch) return
+
+    searchTimeoutRef.current = setTimeout(async () => {
+      const controller = new AbortController()
+      pendingSearch.current = controller
+      try {
+        const res = await fetch(`/api/search?q=${encodeURIComponent(query)}&limit=12`, { signal: controller.signal })
+        if (!res.ok) throw new Error('Search unavailable')
+        const data = await res.json()
+        if (version !== searchVersion.current) return
+        if (!Array.isArray(data.results) || (data.workspace_id != null && data.workspace_id !== workspace)) {
+          throw new Error('Unexpected search response')
+        }
+        const records = data.results.map((row: SearchResult) => ({ ...row, source: 'entity' }))
+        // Commands stay in place while the user moves through them.
+        setSearchResults([...quickResults, ...records].slice(0, 16))
+        setSearchFailed(data.partial === true)
+      } catch {
+        if (version === searchVersion.current) setSearchFailed(true)
+      } finally {
+        if (version === searchVersion.current) setSearchLoading(false)
+      }
+    }, 250)
   }
 
   useEffect(() => {
@@ -375,16 +388,28 @@ export function HeaderBar() {
                 ref={searchInputRef}
                 type="text"
                 value={searchQuery}
+                onCompositionStart={() => {
+                  composingQuery.current = true
+                  invalidateSearch()
+                  setSearchLoading(false)
+                }}
+                onCompositionEnd={e => {
+                  composingQuery.current = false
+                  handleSearchInput(e.currentTarget.value)
+                }}
                 onChange={e => handleSearchInput(e.target.value)}
                 placeholder={th('searchPlaceholder')}
-                className="min-w-0 flex-1 h-9 px-3 rounded-md bg-secondary border-0 text-sm text-foreground placeholder:text-muted-foreground focus:outline-hidden"
+                className="min-w-0 flex-1 h-9 px-3 rounded-md bg-secondary border-0 text-sm text-foreground placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-primary"
                 aria-label={tc('search')}
                 role="combobox"
                 aria-expanded={searchOpen}
                 aria-controls="mc-command-results"
-                aria-activedescendant={!searchLoading && searchResults[selectedIndex] ? `mc-command-result-${selectedIndex}` : undefined}
+                aria-activedescendant={searchResults[selectedIndex] ? `mc-command-result-${selectedIndex}` : undefined}
               />
               <Button variant="ghost" size="icon-sm" aria-label={tc('close')} onClick={() => searchRef.current?.close()}>×</Button>
+            </div>
+            <div className="px-3 py-1 text-xs text-muted-foreground wrap-anywhere">
+              {workspaceLabel} · {board('allProjects')}
             </div>
             {searchFailed && (
               <div role="status" className="flex flex-wrap items-center gap-2 p-2 text-sm">
@@ -395,10 +420,9 @@ export function HeaderBar() {
                 }}>{tc('retry')}</Button>
               </div>
             )}
+            {searchLoading && <div role="status" className="px-3 py-1 text-xs text-muted-foreground">{th('searching')}</div>}
             <div id="mc-command-results" role="listbox" className="bg-card overflow-y-auto overscroll-contain">
-              {searchLoading ? (
-                <div role="status" className="p-4 text-center text-sm text-muted-foreground">{th('searching')}</div>
-              ) : searchResults.length > 0 ? (
+              {searchResults.length > 0 ? (
                 searchResults.map((r, i) => (
                   <Button
                     key={`${r.type}-${r.id}-${i}`}
@@ -421,12 +445,18 @@ export function HeaderBar() {
                     )}
                     <div className="flex-1 min-w-0">
                       <div className="text-sm font-medium text-foreground whitespace-normal wrap-anywhere">{r.title}</div>
+                      {r.source === 'entity' && (
+                        <div className="text-xs text-muted-foreground whitespace-normal wrap-anywhere">
+                          {workspaceLabel}
+                          {r.type === 'task' && ` · ${board('project')} ${r.project_id ? '#' + r.project_id : board('unassigned')}`}
+                        </div>
+                      )}
                       {r.subtitle && <div className="text-xs text-muted-foreground whitespace-normal wrap-anywhere">{r.subtitle}</div>}
                       {r.excerpt && <div className="text-2xs text-muted-foreground truncate mt-0.5">{r.excerpt}</div>}
                     </div>
                   </Button>
                 ))
-              ) : searchFailed ? null : searchQuery.trim().length >= 2 ? (
+              ) : searchLoading || searchFailed ? null : searchQuery.trim().length >= 2 ? (
                 <div role="status" className="p-4 text-center text-sm text-muted-foreground">{th('noResults')}</div>
               ) : (
                 <div role="status" className="p-4 text-center text-sm text-muted-foreground">{th('typeToSearch')}</div>

@@ -1,4 +1,4 @@
-import { act, cleanup, renderHook, fireEvent, render, screen } from '@testing-library/react'
+import { act, waitFor, cleanup, renderHook, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { useMissionControl } from '@/store'
 import { useNavigateToPanel } from '@/lib/navigation'
@@ -157,4 +157,99 @@ it.each(['task', 'agent'])('clears only the %s reveal on same-panel navigation',
   expect(router.push).toHaveBeenLastCalledWith(`/${panel}?filter=open&${type}Id=8`, { scroll: false })
   act(() => result.current(panel))
   expect(router.push).toHaveBeenLastCalledWith(`/${panel}?filter=open`, { scroll: false })
+})
+
+it('keeps local commands usable and selected while matching records arrive', async () => {
+  const restore = setupPalette()
+  try {
+    const pending = Promise.withResolvers<Response>()
+    vi.stubGlobal('fetch', vi.fn(() => pending.promise))
+    render(<HeaderBar />)
+    fireEvent.keyDown(document, { key: '/' })
+    const input = screen.getByRole('combobox')
+    fireEvent.change(input, { target: { value: 'go' } })
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    expect(screen.getAllByRole('option')[1]).toHaveAttribute('aria-selected', 'true')
+    pending.resolve(Response.json({ results: [{ type: 'task', id: 8, title: 'Gold' }] }))
+    await screen.findByText('Gold')
+    expect(screen.getAllByRole('option')[1]).toHaveAttribute('aria-selected', 'true')
+    fireEvent.change(input, { target: { value: 'tasks' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(router.push).toHaveBeenLastCalledWith('/tasks', { scroll: false })
+  } finally { restore() }
+})
+
+it('identifies equal titles by workspace and project and ignores late replies', async () => {
+  const restore = setupPalette()
+  try {
+    useMissionControl.setState({ currentUser: { id: 1, username: 'operator', display_name: 'Operator', role: 'admin', workspace_id: 7 } })
+    const pending = Promise.withResolvers<Response>()
+    const fetcher = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValueOnce(Response.json({
+      workspace_id: 7,
+      results: [11, 12].map(id => ({ type: 'task', title: 'Review', id, project_id: id })),
+    }))
+    vi.stubGlobal('fetch', fetcher)
+    render(<HeaderBar />)
+    fireEvent.keyDown(document, { key: '/' })
+    const input = screen.getByRole('combobox')
+    fireEvent.change(input, { target: { value: 'old' } })
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1))
+    fireEvent.change(input, { target: { value: 'review' } })
+    await screen.findAllByText('Review')
+    await act(async () => pending.resolve(Response.json({ results: [{ type: 'task', title: 'Late', id: 11 }] })))
+    expect(screen.queryByText('Late')).toBeNull()
+    const rows = screen.getAllByRole('option')
+    expect(rows[0]).toHaveTextContent('workspace #7')
+    expect(rows[0]).toHaveTextContent('project #11')
+    expect(rows[1]).toHaveTextContent('project #12')
+    fireEvent.click(rows[1])
+    expect(router.push).toHaveBeenLastCalledWith('/tasks?taskId=12', { scroll: false })
+  } finally { restore() }
+})
+
+it('waits for composition and discards results across batched project changes', async () => {
+  const restore = setupPalette()
+  try {
+    const pending = Promise.withResolvers<Response>()
+    const fetcher = vi.fn(() => pending.promise)
+    vi.stubGlobal('fetch', fetcher)
+    render(<HeaderBar />)
+    fireEvent.keyDown(document, { key: '/' })
+    const input = screen.getByRole('combobox')
+    fireEvent.compositionStart(input)
+    fireEvent.change(input, { target: { value: 'tasks' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(router.push).not.toHaveBeenCalled()
+    fireEvent.compositionEnd(input)
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1))
+    act(() => {
+      useMissionControl.setState({ activeProject: { id: 2, name: 'Two', status: 'active', slug: 'two', ticket_prefix: 'TW' } })
+      useMissionControl.setState({ activeProject: null })
+    })
+    await act(async () => pending.resolve(Response.json({ results: [{ type: 'task', title: 'Late', id: 2 }] })))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    fireEvent.keyDown(document, { key: '/' })
+    expect(screen.queryByText('Late')).toBeNull()
+  } finally { restore() }
+})
+
+it('rejects a mismatched workspace and retains local commands on partial retry', async () => {
+  const restore = setupPalette()
+  try {
+    const row = { type: 'agent', id: 8, title: 'Another workspace' }
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(Response.json({ workspace_id: 99, results: [row] }))
+      .mockResolvedValueOnce(Response.json({ workspace_id: 1, results: [], partial: true })))
+    render(<HeaderBar />)
+    fireEvent.keyDown(document, { key: '/' })
+    const input = screen.getByRole('combobox')
+    fireEvent.change(input, { target: { value: 'tasks' } })
+    await screen.findByText('searchUnavailable')
+    expect(screen.queryByText(row.title)).toBeNull()
+    fireEvent.click(screen.getByText('retry'))
+    await screen.findByText('searchUnavailable')
+    expect(screen.queryByText('noResults')).toBeNull()
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(router.push).toHaveBeenLastCalledWith('/tasks', { scroll: false })
+  } finally { restore() }
 })

@@ -647,8 +647,8 @@ function MobileBottomSheet({ open, onClose, activeTab, navigateToPanel, groups }
       className="fixed inset-x-0 top-auto bottom-0 m-0 max-h-[85dvh] w-full max-w-none overflow-y-auto overscroll-contain rounded-t-lg bg-card text-foreground backdrop:bg-black/50"
     >
       <div className="safe-area-bottom">
-        <div className="flex items-center justify-between px-4 py-1">
-          <h2 className="font-semibold">{tn('more')}</h2>
+        <div className="flex flex-wrap items-center justify-between gap-1 px-4 py-1">
+          <h2 className="font-semibold wrap-anywhere">{tn('more')}</h2>
           <Button variant="ghost" className="min-h-11" onClick={() => dialog.current?.close()}>{tc('close')}</Button>
         </div>
         {/* Grouped navigation */}
@@ -713,6 +713,7 @@ function OrgRow({ label, initial, active, colorClass, onClick, isActiveOrg, proj
       <Button
         variant="ghost"
         onClick={onClick}
+        aria-pressed={active}
         className={`w-full flex items-center gap-2 px-2 py-1.5 h-auto rounded-md text-xs justify-start ${
           active ? 'text-primary bg-primary/10 hover:bg-primary/15' : 'text-foreground'
         }`}
@@ -730,8 +731,9 @@ function OrgRow({ label, initial, active, colorClass, onClick, isActiveOrg, proj
         <div className="pl-4 mt-0.5 mb-1">
           <Button
             variant="ghost"
+            aria-pressed={!activeProject}
             onClick={() => onSwitchProject(null)}
-            className={`w-full flex items-center gap-2 px-2 py-1 h-auto rounded-md text-[11px] justify-start ${
+            className={`w-full flex items-center gap-2 px-2 py-1 h-auto rounded-md text-xs min-h-9 justify-start ${
               !activeProject ? 'text-primary bg-primary/5 hover:bg-primary/10' : ''
             }`}
           >
@@ -746,8 +748,9 @@ function OrgRow({ label, initial, active, colorClass, onClick, isActiveOrg, proj
             <Button
               key={project.id}
               variant="ghost"
+              aria-pressed={activeProject?.id === project.id}
               onClick={() => onSwitchProject(project)}
-              className={`w-full flex items-center gap-2 px-2 py-1 h-auto rounded-md text-[11px] justify-start ${
+              className={`w-full flex items-center gap-2 px-2 py-1 h-auto rounded-md text-xs min-h-9 justify-start ${
                 activeProject?.id === project.id ? 'text-primary bg-primary/5 hover:bg-primary/10' : 'text-foreground hover:bg-secondary/60'
               }`}
             >
@@ -757,7 +760,7 @@ function OrgRow({ label, initial, active, colorClass, onClick, isActiveOrg, proj
                 }`}
                 style={project.color ? { backgroundColor: `${project.color}33`, color: project.color } : undefined}
               >{project.ticket_prefix?.slice(0, 2) || project.name?.[0]?.toUpperCase() || 'P'}</div>
-              <span className="truncate">{project.name}</span>
+              <span className="min-w-0 whitespace-normal wrap-anywhere">{project.name}</span>
               <div className="flex items-center gap-1 ml-auto shrink-0">
                 {typeof project.task_count === 'number' && project.task_count > 0 && (
                   <span className="text-[9px] bg-white/10 px-1 rounded text-muted-foreground/50">{project.task_count}</span>
@@ -772,7 +775,7 @@ function OrgRow({ label, initial, active, colorClass, onClick, isActiveOrg, proj
           <Button
             variant="ghost"
             onClick={onNewProject}
-            className="w-full flex items-center gap-2 px-2 py-1 h-auto rounded-md text-[11px] justify-start"
+            className="w-full flex items-center gap-2 px-2 py-1 h-auto rounded-md text-xs min-h-9 justify-start"
           >
             <div className="w-4 h-4 flex items-center justify-center text-muted-foreground/50">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" className="w-3 h-3">
@@ -849,6 +852,7 @@ function ContextSwitcher({ currentUser, isAdmin, isLocal, isConnected, tenants, 
       <Button
         variant="ghost"
         ref={contextTrigger}
+        aria-label={`${userName} · ${contextLine} · ${connectionLabel}`}
         aria-expanded={open}
         onClick={() => setOpen(!open)}
         title={expanded ? undefined : `${userName} · ${contextLine} · ${connectionLabel}`}
@@ -903,7 +907,7 @@ function ContextSwitcher({ currentUser, isAdmin, isLocal, isConnected, tenants, 
       {open && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div data-context-menu className={`absolute z-[55] bg-popover border border-border rounded-md shadow-lg w-72 max-h-[min(26rem,70dvh)] overflow-y-auto overscroll-contain ${
+          <div data-context-menu className={`absolute z-[55] bg-popover border border-border rounded-md shadow-lg w-72 max-w-[calc(100vw-2rem)] max-h-[min(26rem,70dvh)] overflow-y-auto overscroll-contain ${
             expanded ? 'bottom-full mb-1 left-3 right-3' : 'bottom-full mb-1 left-1'
           }`}>
             {/* User info header */}
@@ -1039,11 +1043,11 @@ function ContextSwitcher({ currentUser, isAdmin, isLocal, isConnected, tenants, 
                     initial={defaultOrgName[0]?.toUpperCase() || 'D'}
                     active={!activeTenant}
                     colorClass="bg-void-cyan/20 text-void-cyan"
-                    onClick={() => { onSwitchTenant(null); setOpen(false) }}
+                    onClick={() => { onSwitchTenant(null); setOpen(false); contextTrigger.current?.focus() }}
                     isActiveOrg={!activeTenant}
                     projects={projects}
                     activeProject={activeProject}
-                    onSwitchProject={(p) => { onSwitchProject(p); setOpen(false) }}
+                    onSwitchProject={(p) => { onSwitchProject(p); setOpen(false); contextTrigger.current?.focus() }}
                     onNewProject={() => { setShowProjectManagerModal(true); setOpen(false) }}
                   />
                   {/* DB tenants */}
@@ -1054,11 +1058,11 @@ function ContextSwitcher({ currentUser, isAdmin, isLocal, isConnected, tenants, 
                       initial={tenant.display_name?.[0]?.toUpperCase() || 'T'}
                       active={activeTenant?.id === tenant.id}
                       colorClass={tenant.status === 'active' ? 'bg-green-500/20 text-green-400' : tenant.status === 'error' ? 'bg-red-500/20 text-red-400' : 'bg-yellow-500/20 text-yellow-400'}
-                      onClick={() => { onSwitchTenant(tenant); setOpen(false) }}
+                      onClick={() => { onSwitchTenant(tenant); setOpen(false); contextTrigger.current?.focus() }}
                       isActiveOrg={activeTenant?.id === tenant.id}
                       projects={projects}
                       activeProject={activeProject}
-                      onSwitchProject={(p) => { onSwitchProject(p); setOpen(false) }}
+                      onSwitchProject={(p) => { onSwitchProject(p); setOpen(false); contextTrigger.current?.focus() }}
                       onNewProject={() => { setShowProjectManagerModal(true); setOpen(false) }}
                     />
                   ))}

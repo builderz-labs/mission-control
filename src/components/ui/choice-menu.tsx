@@ -94,6 +94,7 @@ export function ChoiceMenu({ label, icon, choices, value, onSelect }: {
         size="icon-sm"
         title={label}
         aria-label={label}
+        aria-description={choices.find(choice => choice.id === value)?.label}
         aria-controls={id}
         aria-expanded={open}
         aria-haspopup="menu"

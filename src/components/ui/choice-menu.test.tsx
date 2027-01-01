@@ -86,3 +86,8 @@ describe('ChoiceMenu', () => {
     await waitFor(() => expect(trigger).toHaveAttribute('aria-expanded', 'false'))
   })
 })
+
+it('announces the current value on the closed trigger', () => {
+  render(<Harness />)
+  expect(screen.getByRole('button', { name: 'Theme' })).toHaveAccessibleDescription('Midnight Blue')
+})
