@@ -4,6 +4,11 @@ import path from 'node:path'
 const root = path.resolve('.next/standalone')
 const requiredFiles = [
   'server.js',
+  'public/mc-sw.js',
+  'public/brand/mc-logo-192.png',
+  'public/brand/mc-logo-512.png',
+  'public/brand/mc-maskable-512.png',
+  '.next/static/chunks',
   'openapi.json',
   'ops/templates/openclaw-gateway@.service',
   'src/lib/schema.sql',

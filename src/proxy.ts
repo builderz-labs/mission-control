@@ -115,6 +115,7 @@ function nextResponseWithNonce(request: NextRequest): { response: NextResponse; 
     nonce,
     googleEnabled,
   })
+  requestHeaders.set('x-mc-base-path', request.nextUrl.basePath)
   const response = NextResponse.next({
     request: {
       headers: requestHeaders,
@@ -195,6 +196,12 @@ export function proxy(request: NextRequest) {
         return addSecurityHeaders(NextResponse.json({ error: 'CSRF origin mismatch' }, { status: 403 }), request)
       }
     }
+  }
+
+  // Only public application metadata, icons and worker code may bypass login.
+  if ((method === 'GET' || method === 'HEAD') &&
+      ['/mc.webmanifest', '/mc-sw.js', '/icon.png', '/apple-icon.png'].includes(pathname)) {
+    return addSecurityHeaders(NextResponse.next(), request)
   }
 
   // Allow login, setup, auth API, docs, and container health probes without session
