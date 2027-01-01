@@ -59,6 +59,8 @@ export function OrchestrationBar() {
 
 function ScopedOrchestrationBar() {
   const t = useTranslations('orchestration')
+  const notifications = useTranslations('notifications')
+  const detail = useTranslations('agentDetail')
   // The squad owns list refreshes. Hidden records never become command targets.
   const agents = useAgentRows().agents.filter(agent => !agent.hidden)
   const [templates, setTemplates] = useState<WorkflowTemplate[]>([])
@@ -98,7 +100,7 @@ function ScopedOrchestrationBar() {
 
   // Send message to agent
   const sendCommand = async () => {
-    if (!target || !message.trim()) return
+    if (sending || !target || !message.trim()) return
     setSending(true)
     setCommandResult(null)
 
@@ -253,18 +255,19 @@ function ScopedOrchestrationBar() {
         {(['command', 'templates', 'pipelines', 'fleet'] as const).map(tab => (
           <Button
             key={tab}
+            aria-pressed={activeTab === tab}
             onClick={() => setActiveTab(tab)}
             variant="ghost"
             size="sm"
-            className={`max-w-full h-auto min-h-8 whitespace-normal rounded-t-md rounded-b-none ${
+            className={`max-w-full h-auto min-h-[44px] px-1 py-1 sm:min-h-8 sm:px-3 sm:py-0 whitespace-normal text-foreground ${
               activeTab === tab
-                ? 'bg-secondary text-foreground border border-border border-b-transparent'
+                ? 'bg-secondary font-semibold underline underline-offset-4'
                 : ''
             }`}
           >
             {tab === 'command' ? t('tabCommand') : tab === 'templates' ? t('tabWorkflows') : tab === 'pipelines' ? t('tabPipelines') : t('tabFleet')}
             {tab === 'fleet' && (
-              <span className={`ml-1.5 text-2xs ${errorCount > 0 ? 'text-red-400' : 'text-green-400'}`}>
+              <span className="text-2xs tabular-nums">
                 {agents.length}
               </span>
             )}
@@ -273,7 +276,7 @@ function ScopedOrchestrationBar() {
 
         {/* Result toast inline */}
         {commandResult && (
-          <span className={`ml-auto text-xs ${commandResult.ok ? 'text-green-400' : 'text-red-400'}`}>
+          <span role="status" className="ml-auto text-xs text-foreground">
             {commandResult.text}
           </span>
         )}
@@ -281,39 +284,49 @@ function ScopedOrchestrationBar() {
 
       {/* Command Tab */}
       {activeTab === 'command' && (
-        <div className="p-4 pt-3">
-          <div className="flex flex-col sm:flex-row gap-2">
-            <select
-              aria-label={t('selectAgent')}
-              value={target?.name ?? ''}
-              onChange={(e) => setSelectedAgent(e.target.value)}
-              className="h-9 px-2 rounded-md bg-secondary border border-border text-sm text-foreground min-w-0 w-full sm:w-48 sm:max-w-1/3"
-            >
-              <option value="">{t('selectAgent')}</option>
-              {agents.length === 0 && (
-                <option value="" disabled>{t('noAgentsRegistered')}</option>
-              )}
-              {agents.map(a => (
-                <option key={a.name} value={a.name} disabled={!a.session_key?.trim()} title={!a.session_key?.trim() ? 'No session key configured' : undefined}>
-                  {a.name} ({reportedStatus(a.status)}){!a.session_key?.trim() ? ` — ${t('noSessionSuffix')}` : ''}
-                </option>
-              ))}
-            </select>
-            <input
-              value={message}
-              onChange={(e) => setMessage(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && sendCommand()}
-              placeholder={t('commandPlaceholder')}
-              aria-label={t('commandPlaceholder')}
-              className="min-w-0 sm:flex-1 h-9 px-3 rounded-md bg-secondary border border-border text-sm text-foreground placeholder:text-muted-foreground"
-            />
+        <div className="p-3 sm:p-4 sm:pt-3">
+          <form
+            className="flex flex-col gap-3 sm:flex-row sm:items-end"
+            onSubmit={event => {
+              event.preventDefault()
+              void sendCommand()
+            }}
+          >
+            <label className="flex min-w-0 flex-col gap-1 text-xs font-medium text-foreground sm:w-48 sm:max-w-1/3">
+              {notifications('recipientLabel')}
+              <select
+                value={target?.name ?? ''}
+                onChange={event => setSelectedAgent(event.target.value)}
+                className="min-h-[44px] min-w-0 w-full rounded-md border border-muted-foreground bg-secondary px-2 py-1 text-sm text-foreground sm:h-9 sm:min-h-0 sm:py-0"
+              >
+                <option value="">{t('selectAgent')}</option>
+                {agents.length === 0 && (
+                  <option value="" disabled>{t('noAgentsRegistered')}</option>
+                )}
+                {agents.map(a => (
+                  <option key={a.name} value={a.name} disabled={!a.session_key?.trim()} title={!a.session_key?.trim() ? 'No session key configured' : undefined}>
+                    {a.name} ({reportedStatus(a.status)}){!a.session_key?.trim() ? ` — ${t('noSessionSuffix')}` : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex min-w-0 flex-col gap-1 text-xs font-medium text-foreground sm:flex-1">
+              {detail('message')}
+              <input
+                value={message}
+                onChange={event => setMessage(event.target.value)}
+                className="min-h-[44px] min-w-0 w-full rounded-md border border-muted-foreground bg-secondary px-2 py-1 text-sm text-foreground sm:h-9 sm:min-h-0 sm:py-0"
+              />
+            </label>
             <Button
-              onClick={sendCommand}
+              type="submit"
+              className="h-auto min-h-[44px] py-1 sm:h-9 sm:min-h-0 sm:py-0"
+              aria-busy={sending}
               disabled={!target || !message.trim() || sending}
             >
-              {sending ? '...' : t('send')}
+              {t('send')}
             </Button>
-          </div>
+          </form>
         </div>
       )}
 

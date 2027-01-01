@@ -47,7 +47,7 @@ it('shares one bootstrap list across command and squad, retaining filters and ma
   expect(listReads().at(-1)).toBe('/api/agents')
 })
 
-function mockRows(rows: Array<typeof willow & { hidden?: number }>) {
+function mockRows(rows: Array<typeof willow & { hidden?: number; session_key?: string }>) {
   vi.mocked(apiFetch).mockImplementation(async path => {
     if (path === '/api/connect') return { connections: [] }
     if (path === '/api/workflows') return { templates: [] }
@@ -117,6 +117,31 @@ it('resumes scheduled reads after SSE stops and revalidates on return to the tab
   expect(listReads()).toHaveLength(2)
   await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
   expect(listReads()).toHaveLength(3)
+})
+
+it('keeps visible command labels and accessible names while composing and sending', async () => {
+  mockRows([{ ...willow, session_key: 'fixture' }])
+  render(workspace())
+  await screen.findByRole('button', { name: 'Willow' })
+  const recipient = screen.getByRole('combobox', { name: 'recipientLabel' })
+  const message = screen.getByRole('textbox', { name: 'message' })
+  const send = screen.getByRole('button', { name: 'send' })
+  expect(screen.getByRole('button', { name: 'tabCommand' })).toHaveAttribute('aria-pressed', 'true')
+  expect(send).toBeDisabled()
+  fireEvent.change(recipient, { target: { value: 'Willow' } })
+  fireEvent.change(message, { target: { value: 'Check queue' } })
+  expect(screen.getByText('recipientLabel')).toBeVisible()
+  expect(screen.getByText('message')).toBeVisible()
+  expect(message).not.toHaveAttribute('placeholder')
+  expect(send).toBeEnabled()
+  const pending = Promise.withResolvers<unknown>()
+  vi.mocked(apiFetch).mockReturnValueOnce(pending.promise)
+  fireEvent.click(send)
+  expect(screen.getByRole('button', { name: 'send' })).toBeDisabled()
+  expect(send).toHaveAttribute('aria-busy', 'true')
+  await act(async () => { pending.resolve({}) })
+  expect(screen.getByText('Message sent to Willow')).toHaveAttribute('role', 'status')
+  expect(message).toHaveValue('')
 })
 
 it('ignores a late unscoped shell preload after a scoped response', async () => {
