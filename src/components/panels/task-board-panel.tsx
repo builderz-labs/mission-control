@@ -1,5 +1,6 @@
 'use client'
 
+import { TaskLane, TASK_LANE_THRESHOLD } from './task-lane'
 import { useTranslations } from 'next-intl'
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
@@ -427,6 +428,7 @@ export function TaskBoardPanel() {
   const [showCreateModal, setShowCreateModal] = useState(false)
   const [showProjectManager, setShowProjectManager] = useState(false)
   const [editingTask, setEditingTask] = useState<Task | null>(null)
+  const [renderAll, setRenderAll] = useState(false)
   const [showSpawnForm, setShowSpawnForm] = useState(false)
   const [spawnFormData, setSpawnFormData] = useState<SpawnFormData>({
     task: '',
@@ -598,7 +600,9 @@ export function TaskBoardPanel() {
     if (linkedId && !editingTask) {
       const board = boardRef.current
       const card = board?.querySelector<HTMLElement>(`[data-task-id="${linkedId}"]`)
-      ;(card ?? board)?.focus()
+      card?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+      const target = card ?? board
+      target?.focus()
     }
   }, [linkedId, editingTask])
 
@@ -885,6 +889,12 @@ export function TaskBoardPanel() {
           <Button className="h-auto min-h-9 max-w-full whitespace-normal wrap-anywhere" onClick={() => setShowCreateModal(true)}>
             {t('newTask')}
           </Button>
+          {Object.values(tasksByStatus).some(rows => rows.length > TASK_LANE_THRESHOLD) && (
+            <Button variant="outline" aria-pressed={renderAll} onClick={() => setRenderAll(value => !value)}
+              className="h-auto min-h-9 max-w-full whitespace-normal wrap-anywhere">
+              Show all loaded cards
+            </Button>
+          )}
           <Button variant="ghost" size="icon-sm" onClick={fetchData} title={t('refresh')}>
             <svg className="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
               <path d="M1.5 8a6.5 6.5 0 0 1 11.25-4.5M14.5 8a6.5 6.5 0 0 1-11.25 4.5" />
@@ -1009,8 +1019,21 @@ export function TaskBoardPanel() {
             </div>
 
             {/* Column Body */}
-            <div className="flex-1 p-2.5 space-y-2.5 min-h-32 h-full overflow-y-auto">
-              {tasksByStatus[column.key]?.map(task => (
+            <TaskLane
+              tasks={tasksByStatus[column.key] ?? []}
+              revealId={linkedId}
+              renderAll={renderAll}
+              empty={
+                <div className="flex flex-col items-center justify-center py-10 text-muted-foreground/30">
+                  <svg className="w-8 h-8 mb-2" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+                    <rect x="3" y="3" width="18" height="18" rx="2" />
+                    <path d="M9 12h6M12 9v6" strokeLinecap="round" />
+                  </svg>
+                  <span className="text-xs">{t('dropTasksHere')}</span>
+                </div>
+              }
+            >
+              {task => (
                 <div
                   key={task.id}
                   draggable
@@ -1178,19 +1201,8 @@ export function TaskBoardPanel() {
                     </div>
                   )}
                 </div>
-              ))}
-
-              {/* Empty State */}
-              {tasksByStatus[column.key]?.length === 0 && (
-                <div className="flex flex-col items-center justify-center py-10 text-muted-foreground/30">
-                  <svg className="w-8 h-8 mb-2" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
-                    <rect x="3" y="3" width="18" height="18" rx="2" />
-                    <path d="M9 12h6M12 9v6" strokeLinecap="round" />
-                  </svg>
-                  <span className="text-xs">{t('dropTasksHere')}</span>
-                </div>
               )}
-            </div>
+            </TaskLane>
           </div>
         ))}
       </div>

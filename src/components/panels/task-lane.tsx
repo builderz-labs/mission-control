@@ -8,7 +8,7 @@ const subscribe = () => () => {}
 const canMeasure = () => typeof ResizeObserver !== 'undefined'
 const serverSnapshot = () => true
 
-const threshold = 40
+export const TASK_LANE_THRESHOLD = 40
 const estimate = 160
 const overscan = 3
 
@@ -16,6 +16,8 @@ interface TaskLaneProps<T> {
   tasks: readonly T[]
   children: (task: T) => ReactNode
   empty?: ReactNode
+  revealId?: number
+  renderAll?: boolean
 }
 
 function rowAt(offsets: number[], y: number) {
@@ -30,10 +32,10 @@ function rowAt(offsets: number[], y: number) {
 }
 
 /** The column owns drops. Keep cards in normal flow so text can grow freely. */
-export function TaskLane<T extends { id: number }>({ tasks, children, empty }: TaskLaneProps<T>) {
+export function TaskLane<T extends { id: number }>({ tasks, children, empty, revealId, renderAll }: TaskLaneProps<T>) {
   const lane = useRef<HTMLDivElement>(null)
   const measurable = useSyncExternalStore(subscribe, canMeasure, serverSnapshot)
-  const virtual = tasks.length > threshold && measurable
+  const virtual = tasks.length > TASK_LANE_THRESHOLD && measurable && !renderAll
   const [viewport, setViewport] = useState({ top: 0, height: 640 })
   const [heights, setHeights] = useState(new Map<number, number>())
   const [focused, setFocused] = useState<number>()
@@ -98,11 +100,14 @@ export function TaskLane<T extends { id: number }>({ tasks, children, empty }: T
     if (document.activeElement === node) node.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   }, [focusIndex])
 
-  function renderRow(task: T) {
+  function renderRow(task: T, index: number) {
     return (
       <div
         key={task.id}
         data-task-row={task.id}
+        role="listitem"
+        aria-posinset={index + 1}
+        aria-setsize={tasks.length}
         className="min-w-0 pb-2.5 [overflow-wrap:anywhere]"
         onFocus={event => {
           control.current = event.target
@@ -121,7 +126,7 @@ export function TaskLane<T extends { id: number }>({ tasks, children, empty }: T
   }
 
   if (!virtual) {
-    return <div ref={lane} className={laneClass}>{tasks.length ? tasks.map(renderRow) : empty}</div>
+    return <div ref={lane} role={tasks.length ? 'list' : undefined} className={laneClass}>{tasks.length ? tasks.map(renderRow) : empty}</div>
   }
 
   // Native Tab and Shift+Tab must enter through the real first and last cards.
@@ -132,6 +137,8 @@ export function TaskLane<T extends { id: number }>({ tasks, children, empty }: T
     for (let i = Math.max(0, focusIndex - 1); i <= Math.min(tasks.length - 1, focusIndex + 1); i++) indices.add(i)
   }
   if (dragIndex >= 0) indices.add(dragIndex)
+  const revealIndex = revealId == null ? -1 : tasks.findIndex(task => task.id === revealId)
+  if (revealIndex >= 0) indices.add(revealIndex)
 
   const rows: ReactNode[] = []
   let cursor = 0
@@ -142,7 +149,7 @@ export function TaskLane<T extends { id: number }>({ tasks, children, empty }: T
   }
   for (const index of Array.from(indices).sort((a, b) => a - b)) {
     spacer(index)
-    rows.push(renderRow(tasks[index]))
+    rows.push(renderRow(tasks[index], index))
     cursor = index + 1
   }
   spacer(tasks.length)
@@ -150,6 +157,7 @@ export function TaskLane<T extends { id: number }>({ tasks, children, empty }: T
   return (
     <div
       ref={lane}
+      role="list"
       className={laneClass}
       onScroll={event => {
         const root = event.currentTarget

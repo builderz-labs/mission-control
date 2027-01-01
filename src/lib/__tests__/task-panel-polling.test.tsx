@@ -125,3 +125,26 @@ it('distinguishes a filtered task without opening its dialog', async () => {
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(screen.queryByText('Other project')).toBeNull()
 })
+
+it('mounts a deep-linked virtual card with its list position and offers the complete loaded board', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  params.set('taskId', '377')
+  const tasks = Array.from({ length: 1000 }, (_, index) => ({
+    id: index + 1, title: `Card ${index + 1}`, status: index < 500 ? 'backlog' : 'inbox',
+    priority: 'medium', created_at: 1, updated_at: 1, created_by: 'test',
+  }))
+  vi.stubGlobal('fetch', async (path: string) => Response.json(path === '/api/tasks' ? { tasks } : {}))
+  const { container } = render(<NextIntlClientProvider locale="en" messages={messages} timeZone="UTC"><TaskBoardPanel /></NextIntlClientProvider>)
+  expect(await screen.findByRole('dialog')).toHaveTextContent('Card 377')
+  const mounted = () => container.querySelectorAll('[data-task-id]').length
+  expect(mounted()).toBeLessThan(50)
+  const item = container.querySelector('[data-task-row="377"]')
+  expect(item).toHaveAttribute('role', 'listitem')
+  expect(item).toHaveAttribute('aria-posinset', '377')
+  expect(item).toHaveAttribute('aria-setsize', '500')
+  fireEvent.keyDown(document, { key: 'Escape' })
+  fireEvent.click(screen.getByText('Show all loaded cards'))
+  expect(mounted()).toBe(1000)
+  fireEvent.click(screen.getByText('Show all loaded cards'))
+  expect(mounted()).toBeLessThan(50)
+})
