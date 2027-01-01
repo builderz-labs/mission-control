@@ -555,7 +555,7 @@ function MobileBottomBar({ activeTab, navigateToPanel, groups, items }: {
   return (
     <>
       <nav aria-label="Main navigation" className="@container md:hidden order-last shrink-0 bg-card border-t border-border safe-area-bottom">
-        <div className="flex items-center px-1 min-h-14 @max-[17rem]:grid @max-[17rem]:grid-cols-6 @max-[17rem]:[&>button]:col-span-2 @max-[17rem]:[&>button:nth-last-child(-n+2)]:col-span-3 @max-[17rem]:[&>button>div]:hidden">
+        <div className="flex items-center px-1 min-h-14 @max-[18rem]:flex-wrap @max-[18rem]:[&>button]:flex-auto @max-[18rem]:[&>button]:min-w-[26%] @max-[18rem]:[&>button>div]:hidden">
           {priorityItems.map((item) => (
             <Button
               key={item.id}
