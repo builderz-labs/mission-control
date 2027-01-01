@@ -127,7 +127,12 @@ it('round trips a scoped message through the actual RPC client once and links a 
   expect(read().status).toBe(403)
   expect((await post(task, createTask)).status).toBe(403)
   f.user = { ...human, id: -1, agent_id: id, agent_name: 'Synthetic', authenticatedByProxy: false }
-  expect((await post({ action: 'approve', thread, id: rows[0].id })).status).toBe(403)
+  for (const role of ['operator', 'admin']) {
+    f.user = { ...f.user, role }
+    expect((await read().json()).destinations).toEqual({})
+    expect((await post({ action: 'open', agents: [id] })).status).toBe(403)
+    expect((await post({ action: 'approve', thread, id: rows[0].id })).status).toBe(403)
+  }
   expect(
     (await post({ ...input, parent: rows[0].id, recipient: 'u1', gateway: false, nonce: randomUUID() }))
       .status,
@@ -137,6 +142,11 @@ it('round trips a scoped message through the actual RPC client once and links a 
   expect(results.map((r) => r.status).sort()).toEqual([200, 201])
   expect(db.prepare('SELECT count(*) n FROM tasks WHERE title=?').get(task.title)).toEqual({ n: 1 })
   expect((await read().json()).rows[0].task).toBeTruthy()
+  // Even a stale destination cannot opt an inbox-only send into forwarding.
+  const local = await post({ ...input, gateway: false, nonce: randomUUID() })
+  expect(local.status).toBe(200)
+  expect((await read().json()).rows.at(-1)).toMatchObject({ state: 'saved' })
+  expect(sent).toHaveLength(1)
 })
 it('paginates old workspace history from the newest message without losing the first row', async () => {
   f.user = human

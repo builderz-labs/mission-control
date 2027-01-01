@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { requireRole } from '@/lib/auth'
 import { getDatabase } from '@/lib/db'
+import { isConfinedAgent } from '@/lib/enforcement/workspace-scope'
 import { mutationLimiter, execApprovalLimiter } from '@/lib/rate-limit'
 import {
   check,
@@ -72,7 +73,8 @@ export function GET(request: NextRequest) {
       ...(thread
         ? {
             ...history(db, user, thread, before, after),
-            destinations: user.agent_id ? {} : destinations(db, user.workspace_id, thread),
+            destinations:
+              isConfinedAgent(user) || user.agent_id ? {} : destinations(db, user.workspace_id, thread),
           }
         : {}),
     }))()
@@ -89,6 +91,11 @@ export async function POST(request: NextRequest) {
   if (!parsed.success) return NextResponse.json({ error: 'Invalid thread request' }, { status: 400 })
   const input = parsed.data
   const user = auth.user
+  // Even an admin-scoped agent key can only acknowledge or reply within its own threads.
+  const agent = isConfinedAgent(user) || Boolean(user.agent_id)
+  if (agent && input.action !== 'read' && input.action !== 'send') {
+    return NextResponse.json({ error: 'Human operator required' }, { status: 403 })
+  }
   const limited =
     input.action === 'approve' || input.action === 'deny'
       ? execApprovalLimiter(user.workspace_id + ':' + user.id)
@@ -104,7 +111,7 @@ export async function POST(request: NextRequest) {
           return { ok: true }
         }
         if (
-          (input.action === 'send' && input.gateway && !user.agent_id) ||
+          (input.action === 'send' && input.gateway && !agent) ||
           input.action === 'approve' ||
           input.action === 'retry'
         ) {
@@ -126,7 +133,7 @@ export async function POST(request: NextRequest) {
         }
         if (input.action === 'send') {
           const { id, fresh } = save(db, user, input)
-          return { id, dispatch: fresh && input.gateway && !user.agent_id, target: input.destination }
+          return { id, dispatch: fresh && input.gateway && !agent, target: input.destination }
         }
         decide(db, user, input.thread, input.id, input.action)
         return { id: input.id, dispatch: input.action !== 'deny', target: input.destination }

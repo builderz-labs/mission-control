@@ -256,7 +256,7 @@ function Conversation({ thread, ids, name, back, visible, changed }: Props) {
   const [recipient, setRecipient] = useState(ids.length === 1 ? 'a' + ids[0] : '')
   const [routes, setRoutes] = useState<Record<string, string | null>>({})
   const [staged, setStaged] = useState('')
-  const [gateway, setGateway] = useState(false)
+  const gateway = Boolean(staged)
   const busy = useRef(false)
   const [pending, setPending] = useState(false)
   const [failure, setFailure] = useState('')
@@ -356,7 +356,7 @@ function Conversation({ thread, ids, name, back, visible, changed }: Props) {
       setRevision((r) => r + 1)
       await request
       setDraft('')
-      setGateway(false)
+      setStaged('')
       nonce.current = ''
     } catch {
       setFailure('Send unconfirmed. Retry unchanged to reuse this send ID.')
@@ -516,11 +516,11 @@ function Conversation({ thread, ids, name, back, visible, changed }: Props) {
                         ? 'Decline this handoff?'
                         : !choice.destination || routes[t.recipient] !== choice.destination
                           ? 'No matching OpenClaw binding. Review the destination before retrying.'
-                          : 'Forward this message to ' +
+                          : (choice.action === 'approve' ? 'Handoff to ' : 'Retry delivery to ') +
                             name(t.recipient) +
                             ' via OpenClaw · ' +
                             choice.destination +
-                            '? Model and effort inherited in separate thread context.'}
+                            '? This applies only to the message above.'}
                     </p>
                   )}
                   <button
@@ -585,7 +585,7 @@ function Conversation({ thread, ids, name, back, visible, changed }: Props) {
               value={recipient}
               onChange={(e) => {
                 nonce.current = ''
-                setGateway(false)
+                setStaged('')
                 setRecipient(e.target.value)
               }}
             >
@@ -596,19 +596,6 @@ function Conversation({ thread, ids, name, back, visible, changed }: Props) {
                 </option>
               ))}
             </select>
-          )}
-          {recipient && (
-            <p className="w-full text-xs text-muted-foreground [overflow-wrap:anywhere]">
-              {stale
-                ? 'Destination changed. Cancel forwarding and review the new route.'
-                : gateway
-                  ? 'Next send → OpenClaw · ' +
-                    staged +
-                    ' · Separate thread context. Model and effort inherited.'
-                  : name(recipient) +
-                    ' · Inbox only. Agent must poll.' +
-                    (!destination ? ' No supported OpenClaw binding.' : '')}
-            </p>
           )}
           <textarea
             className={field + ' resize-none'}
@@ -628,6 +615,15 @@ function Conversation({ thread, ids, name, back, visible, changed }: Props) {
               }
             }}
           />
+          <p role="status" className="w-full text-xs text-muted-foreground [overflow-wrap:anywhere]">
+            {!recipient
+              ? 'Choose a recipient for your next message.'
+              : stale
+                ? 'Sending paused. Uncheck forwarding and review the changed destination.'
+                : gateway
+                  ? `Next message to ${name(recipient)} via OpenClaw (${staged}). Separate context, inherited model and effort.`
+                  : `Next message to ${name(recipient)} · Local inbox only. Agent must poll.${destination ? '' : ' OpenClaw unavailable.'}`}
+          </p>
           <label className="flex min-w-0 grow basis-36 items-center gap-2 text-sm">
             <input
               type="checkbox"
@@ -635,17 +631,16 @@ function Conversation({ thread, ids, name, back, visible, changed }: Props) {
               checked={gateway}
               onChange={(e) => {
                 nonce.current = ''
-                setStaged(destination || '')
-                setGateway(e.target.checked)
+                setStaged(e.target.checked ? destination || '' : '')
               }}
             />
-            {gateway ? 'Cancel forwarding' : 'Forward via OpenClaw'}
+            Forward to OpenClaw
           </label>
           <button
             className={button + ' bg-primary text-primary-foreground hover:text-foreground'}
             disabled={stale || !recipient || !draft.trim()}
           >
-            {pending ? 'Working…' : gateway ? 'Send' : 'Send to inbox'}
+            {pending ? 'Working…' : gateway ? 'Send via OpenClaw' : 'Send to inbox'}
           </button>
         </fieldset>
       </form>
