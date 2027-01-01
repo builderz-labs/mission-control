@@ -159,15 +159,16 @@ export function OverviewTab({
   }
 
   return (
-    <div className="p-5">
-      <div className="grid md:grid-cols-[1fr_1fr] gap-5">
+    <div className="p-3 md:p-5 wrap-anywhere">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         {/* Left Column — Agent Details */}
         <div className="space-y-4">
-          {/* Status + Actions row */}
-          <div className="flex items-center gap-2">
+          <p className="text-xs text-muted-foreground">Set reported status without changing the connection.</p>
+          <div className="flex flex-wrap items-center gap-2">
             {(['idle', 'busy', 'offline'] as const).map(status => (
               <button
                 key={status}
+                aria-pressed={agent.status === status}
                 onClick={() => onStatusUpdate(agent.name, status)}
                 className={`px-3 py-1 text-xs rounded-full border transition-colors ${
                   agent.status === status
@@ -180,7 +181,7 @@ export function OverviewTab({
                 {status}
               </button>
             ))}
-            {agent.session_key && (
+            {agent.session_key?.trim() && (
               <button
                 onClick={() => onWakeAgent(agent.name, agent.session_key!)}
                 className="ml-auto px-3 py-1 text-xs rounded-full border border-cyan-500/30 bg-cyan-500/10 text-cyan-300 hover:bg-cyan-500/20 transition-colors"
@@ -210,7 +211,7 @@ export function OverviewTab({
 
           {/* Key fields */}
           <div className="space-y-3">
-            <div className="grid grid-cols-[100px_1fr] gap-2 items-center text-sm">
+            <div className="grid grid-cols-1 sm:grid-cols-[100px_minmax(0,1fr)] gap-2 items-center text-sm">
               <span className="text-muted-foreground">{t('role')}</span>
               {editing ? (
                 <input
@@ -224,7 +225,7 @@ export function OverviewTab({
               )}
             </div>
 
-            <div className="grid grid-cols-[100px_1fr] gap-2 items-center text-sm">
+            <div className="grid grid-cols-1 sm:grid-cols-[100px_minmax(0,1fr)] gap-2 items-center text-sm">
               <span className="text-muted-foreground">{t('model')}</span>
               {editing ? (
                 <select
@@ -253,7 +254,7 @@ export function OverviewTab({
               )}
             </div>
 
-            <div className="grid grid-cols-[100px_1fr] gap-2 items-center text-sm">
+            <div className="grid grid-cols-1 sm:grid-cols-[100px_minmax(0,1fr)] gap-2 items-center text-sm">
               <span className="text-muted-foreground">{t('sessionKey')}</span>
               {editing ? (
                 <input
@@ -270,11 +271,11 @@ export function OverviewTab({
               )}
             </div>
 
-            <div className="grid grid-cols-[100px_1fr] gap-2 items-center text-sm">
+            <div className="grid grid-cols-1 sm:grid-cols-[100px_minmax(0,1fr)] gap-2 items-center text-sm">
               <span className="text-muted-foreground">{t('created')}</span>
               <span className="text-xs text-muted-foreground">{new Date(agent.created_at * 1000).toLocaleDateString()}</span>
             </div>
-            <div className="grid grid-cols-[100px_1fr] gap-2 items-center text-sm">
+            <div className="grid grid-cols-1 sm:grid-cols-[100px_minmax(0,1fr)] gap-2 items-center text-sm">
               <span className="text-muted-foreground">{t('updated')}</span>
               <span className="text-xs text-muted-foreground">{new Date(agent.updated_at * 1000).toLocaleDateString()}</span>
             </div>
@@ -282,7 +283,7 @@ export function OverviewTab({
 
           {/* Task Stats — compact row */}
           {agent.taskStats && (
-            <div className="flex gap-3 pt-1">
+            <div className="flex flex-wrap gap-3 pt-1">
               <div className="text-center">
                 <div className="text-lg font-semibold text-foreground">{agent.taskStats.total}</div>
                 <div className="text-[10px] text-muted-foreground uppercase tracking-wide">{t('statsTotal')}</div>
@@ -303,7 +304,7 @@ export function OverviewTab({
           )}
 
           {/* Edit / Save */}
-          <div className="flex gap-2 pt-1">
+          <div className="flex flex-wrap gap-2 pt-1">
             {editing ? (
               <>
                 <Button onClick={onSave} size="sm" disabled={saveBusy}>
@@ -325,8 +326,8 @@ export function OverviewTab({
         </div>
 
         {/* Right Column — Direct Message */}
-        <div className="border border-border rounded-lg p-4 flex flex-col">
-          <div className="flex items-center justify-between mb-3">
+        <div className="border border-border rounded-lg p-2 sm:p-4 flex flex-col">
+          <div className="flex flex-wrap items-center justify-between mb-3">
             <h4 className="text-sm font-medium text-foreground">{t('message')}</h4>
             {messageStatus && (
               <span className={`text-xs ${messageStatus === 'Sent' ? 'text-green-400' : 'text-rose-400'}`}>
