@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { NextRequest } from 'next/server'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TaskDetailModal } from '@/components/panels/task-board-panel'
-import { PUT as bulkPut } from '@/app/api/tasks/route'
+import { PUT as bulkPut, POST as createTask } from '@/app/api/tasks/route'
 import { POST } from '@/app/api/quality-review/route'
 import { PUT } from '@/app/api/tasks/[id]/route'
 
@@ -14,7 +14,7 @@ vi.mock('@/lib/openclaw-gateway', () => ({ callOpenClawGateway: (...args: unknow
 const broadcast = vi.fn()
 vi.mock('@/lib/db', () => ({
   getDatabase: () => db,
-  db_helpers: { createNotification: vi.fn(), logActivity: vi.fn() },
+  db_helpers: { ensureTaskSubscription: vi.fn(), createNotification: vi.fn(), logActivity: vi.fn() },
 }))
 vi.mock('@/lib/auth', () => ({ requireRole: () => ({ user: { id: 17, username: 'operator', agent_name: agentName, workspace_id: 1, role: 'operator' } }) }))
 vi.mock('@/lib/event-bus', () => ({ eventBus: { broadcast: (...args: unknown[]) => broadcast(...args) } }))
@@ -23,7 +23,7 @@ vi.mock('@/lib/rate-limit', () => ({ mutationLimiter: () => null }))
 vi.mock('@/lib/task-dispatch', () => ({}))
 vi.mock('@/lib/github-sync-engine', () => ({ syncTaskOutbound: vi.fn() }))
 vi.mock('@/lib/gnap-sync', () => ({}))
-vi.mock('@/lib/config', () => ({ config: {} }))
+vi.mock('@/lib/config', () => ({ config: { gnap: { enabled: false } } }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn(), warn: vi.fn() } }))
 vi.mock('@/store', () => ({ useMissionControl: () => ({}) }))
 vi.mock('next-intl', () => ({ useTranslations: () => (key: string) => key }))
@@ -267,4 +267,67 @@ it('records distinct legacy reviews instead of silently replaying a different de
   }))
   expect(result.status).toBe(200)
   expect(db.prepare('SELECT reviewer FROM quality_reviews ORDER BY id').all()).toEqual([{ reviewer: 'aegis' }, { reviewer: 'second' }])
+})
+
+it('rejects a stale explicit project instead of falling back to another workspace project', async () => {
+  db.exec(`
+    DROP TABLE tasks;
+    CREATE TABLE tasks (id INTEGER PRIMARY KEY, title, description, status, priority, project_id, project_ticket_no,
+      assigned_to, created_by, created_at, updated_at, due_date, estimated_hours, actual_hours, outcome, error_message,
+      resolution, feedback_rating, feedback_notes, retry_count, completed_at, tags, metadata, workspace_id);
+    ALTER TABLE projects ADD COLUMN status;
+    ALTER TABLE projects ADD COLUMN slug;
+    INSERT INTO projects VALUES (1, 1, 'General', 'G', 'active', 'general'), (2, 2, 'Other', 'O', 'active', 'other');
+  `)
+  db.exec(`
+    ALTER TABLE projects ADD COLUMN ticket_counter DEFAULT 0;
+    ALTER TABLE projects ADD COLUMN updated_at;
+    ALTER TABLE projects ADD COLUMN github_repo;
+    ALTER TABLE projects ADD COLUMN github_sync_enabled;
+  `)
+  const result = await createTask(new NextRequest('http://localhost/api/tasks', {
+    method: 'POST', body: JSON.stringify({ title: 'Example', project_id: 2 }),
+  }))
+  expect(db.prepare('SELECT project_id FROM tasks').all()).toEqual([])
+  expect(result.status).toBe(409)
+  expect((await result.json()).error).toMatch(/project/i)
+  expect(broadcast).not.toHaveBeenCalled()
+})
+
+it('names the retry destination and checks an uncertain result without a fresh decision', async () => {
+  const bodies: string[] = []
+  vi.stubGlobal('fetch', async (_path: string, init?: RequestInit) => {
+    if (init?.method !== 'PUT') return Response.json({})
+    bodies.push(String(init.body))
+    await put(JSON.parse(String(init.body)))
+    throw new Error('lost')
+  })
+  const { onUpdate } = showTask()
+  expect(screen.getByText(/Retry destination/)).toHaveTextContent('worker')
+  fireEvent.click(screen.getByText('retryTask'))
+  const check = await screen.findByRole('button', { name: 'Check task status' })
+  expect(screen.getByText('retryTask')).toBeDisabled()
+  fireEvent.click(check)
+  expect(onUpdate).toHaveBeenCalledOnce()
+  expect(bodies).toHaveLength(2)
+  expect(bodies[0]).toBe(bodies[1])
+  expect(broadcast).toHaveBeenCalledOnce()
+})
+
+it('announces the server actor and time for a confirmed quality decision', async () => {
+  db.exec("UPDATE tasks SET status = 'review'")
+  vi.stubGlobal('fetch', async (_path: string, init?: RequestInit) => {
+    if (init?.method !== 'POST') return Response.json({})
+    return POST(new NextRequest('http://localhost/api/quality-review', { method: 'POST', body: String(init.body) }))
+  })
+  showTask()
+  fireEvent.click(screen.getByRole('tab', { name: 'tabQualityReview' }))
+  fireEvent.change(screen.getByPlaceholderText('reviewNotesPlaceholder'), { target: { value: 'Checked' } })
+  const submit = screen.getByText('submit')
+  fireEvent.click(submit)
+  fireEvent.click(submit)
+  const receipt = await screen.findByRole('status')
+  expect(receipt).toHaveTextContent('operator')
+  expect(receipt).toHaveTextContent(new Date(row().updated_at * 1000).toISOString())
+  expect(db.prepare('SELECT * FROM quality_reviews').all()).toHaveLength(1)
 })

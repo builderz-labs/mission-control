@@ -28,14 +28,14 @@ function mapTaskRow(task: any): Task & { tags: string[]; metadata: Record<string
   }
 }
 
-function resolveProjectId(db: ReturnType<typeof getDatabase>, workspaceId: number, requestedProjectId?: number): number {
+function resolveProjectId(db: ReturnType<typeof getDatabase>, workspaceId: number, requestedProjectId?: number): number | null {
   if (typeof requestedProjectId === 'number' && Number.isFinite(requestedProjectId)) {
     const project = db.prepare(`
       SELECT id FROM projects
       WHERE id = ? AND workspace_id = ? AND status = 'active'
       LIMIT 1
     `).get(requestedProjectId, workspaceId) as { id: number } | undefined
-    if (project) return project.id
+    return project?.id ?? null
   }
 
   const fallback = db.prepare(`
@@ -224,9 +224,6 @@ export async function POST(request: NextRequest) {
 
     const normalizedStatus = normalizeTaskCreateStatus(status, finalAssignedTo)
 
-    // Resolve project_id for the task
-    const resolvedProjectId = resolveProjectId(db, workspaceId, project_id)
-    
     const now = Math.floor(Date.now() / 1000);
     const mentionResolution = resolveMentionRecipients(description || '', db, workspaceId);
     if (mentionResolution.unresolved.length > 0) {
@@ -239,6 +236,8 @@ export async function POST(request: NextRequest) {
     const resolvedCompletedAt = completed_at ?? (normalizedStatus === 'done' ? now : null)
 
     const createTaskTx = db.transaction(() => {
+      const resolvedProjectId = resolveProjectId(db, workspaceId, project_id)
+      if (resolvedProjectId === null) return null
       db.prepare(`
         UPDATE projects
         SET ticket_counter = ticket_counter + 1, updated_at = unixepoch()
@@ -287,7 +286,10 @@ export async function POST(request: NextRequest) {
       return Number(dbResult.lastInsertRowid)
     })
 
-    const taskId = createTaskTx()
+    const taskId = createTaskTx.immediate()
+    if (taskId === null) {
+      return NextResponse.json({ error: 'Project unavailable. Choose an active project.' }, { status: 409 })
+    }
     
     // Log activity
     db_helpers.logActivity('task_created', 'task', taskId, actor, `Created task: ${title}`, {

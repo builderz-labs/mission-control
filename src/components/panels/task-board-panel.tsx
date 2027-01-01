@@ -302,6 +302,7 @@ function MentionTextarea({
             return
           }
           if (e.key === 'Escape') {
+            e.stopPropagation()
             setOpen(false)
           }
         }}
@@ -425,7 +426,9 @@ export function TaskBoardPanel() {
   const [error, setError] = useState<string | null>(null)
   const [aegisMap, setAegisMap] = useState<Record<number, boolean>>({})
   const [draggedTask, setDraggedTask] = useState<Task | null>(null)
-  const [showCreateModal, setShowCreateModal] = useState(false)
+  const [notice, setNotice] = useState<{ scope: string; text: string } | null>(null)
+  const [createScope, setCreateScope] = useState<string | null>(null)
+  const [created, setCreated] = useState<{ scope: string; id: number } | null>(null)
   const [showProjectManager, setShowProjectManager] = useState(false)
   const [editingTask, setEditingTask] = useState<Task | null>(null)
   const [renderAll, setRenderAll] = useState(false)
@@ -468,6 +471,12 @@ export function TaskBoardPanel() {
   }))
 
   const scope = useTaskScope()
+  const showCreateModal = createScope === scope
+  useEffect(() => {
+    setCreateScope(null)
+    setNotice(null)
+    setCreated(null)
+  }, [scope])
   const queryKey = `${scope}/${projectFilter}`
   const [loaded, setLoaded] = useState<{ key: string; request: number } | null>(null)
   const boardRequest = useRef(0)
@@ -594,6 +603,17 @@ export function TaskBoardPanel() {
   useEffect(() => {
     if (selectedTask !== (linkedTask ?? null)) setSelectedTask(linkedTask ?? null)
   }, [linkedTask, selectedTask, setSelectedTask])
+
+  const createdId = created?.scope === scope ? created.id : undefined
+  useEffect(() => {
+    if (!createdId || !currentRows || showCreateModal) return
+    const card = boardRef.current?.querySelector<HTMLElement>(`[data-task-id="${createdId}"]`)
+    if (card) {
+      card.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+      card.focus()
+      setCreated(null)
+    }
+  }, [createdId, currentRows, showCreateModal, storeTasks])
 
   // Give the modal focus trap a return target for links opened from search.
   useLayoutEffect(() => {
@@ -798,7 +818,7 @@ export function TaskBoardPanel() {
   // flex basis would size the viewport from the lane's own virtual spacers.
   const panelClass = 'h-full flex-[1_0_0px] min-h-0 min-w-0 flex flex-col overflow-y-auto'
 
-  if (loading || (!currentRows && !error)) {
+  if (!showCreateModal && (loading || (!currentRows && !error))) {
     return (
       <div className={panelClass} role="status" aria-live="polite">
         <div className="flex flex-wrap justify-between items-center gap-2 p-3 sm:p-4 border-b border-border shrink-0">
@@ -840,6 +860,7 @@ export function TaskBoardPanel() {
 
   return (
     <div className={panelClass}>
+      {notice?.scope === scope && <p role="status" className="p-2 text-sm wrap-anywhere">{notice.text}</p>}
       {/* Header */}
       <div className="flex flex-wrap justify-between items-center gap-2 p-3 sm:p-4 border-b border-border shrink-0">
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-3">
@@ -890,7 +911,7 @@ export function TaskBoardPanel() {
               {showSpawnForm ? t('close') : t('spawnSubAgent')}
             </Button>
           )}
-          <Button className="h-auto min-h-9 max-w-full whitespace-normal wrap-anywhere" onClick={() => setShowCreateModal(true)}>
+          <Button className="h-auto min-h-9 max-w-full whitespace-normal wrap-anywhere" disabled={!currentRows} onClick={() => setCreateScope(scope)}>
             {t('newTask')}
           </Button>
           {Object.values(tasksByStatus).some(rows => rows.length > TASK_LANE_THRESHOLD) && (
@@ -1025,7 +1046,7 @@ export function TaskBoardPanel() {
             {/* Column Body */}
             <TaskLane
               tasks={tasksByStatus[column.key] ?? []}
-              revealId={linkedId}
+              revealId={linkedId ?? createdId}
               renderAll={renderAll}
               empty={
                 <div className="flex flex-col items-center justify-center py-10 text-muted-foreground/30">
@@ -1222,6 +1243,7 @@ export function TaskBoardPanel() {
         <TaskDetailModal
           key={`${scope}/${linkedTask.id}`}
           task={linkedTask}
+          onReceipt={text => setNotice({ scope, text })}
           agents={agents}
           projects={projects}
           onClose={() => {
@@ -1243,8 +1265,22 @@ export function TaskBoardPanel() {
         <CreateTaskModal
           agents={agents}
           projects={projects}
-          onClose={() => setShowCreateModal(false)}
-          onCreated={fetchData}
+          projectFilter={projectFilter}
+          ready={currentRows}
+          onClose={() => setCreateScope(null)}
+          onCheck={() => { setCreateScope(null); void fetchData() }}
+          onCreated={(id, project, originalFilter) => {
+            if (originalFilter !== projectFilter) {
+              setNotice({ scope, text: `Created task #${id} in ${projects.find(p => String(p.id) === project)?.name ?? project}. Your filter changed.` })
+              setCreateScope(null)
+              void fetchData()
+              return
+            }
+            setCreated({ scope, id })
+            setCreateScope(null)
+            if (projectFilter !== 'all' && projectFilter !== project) setProjectFilter(project)
+            else void fetchData()
+          }}
         />
       )}
 
@@ -1280,9 +1316,13 @@ function decisionId() {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
 }
 
+function uncertainDecision(error: unknown) {
+  return error instanceof ApiError && ['NETWORK_ERROR', 'SERVER_ERROR', 'PARSE_ERROR'].includes(error.code)
+}
+
 // A lost response can follow a committed write. Reuse the same decision ID
 // exactly once so the server returns the original receipt if it already ran.
-async function submitTaskDecision(task: Task, path: string, method: 'PUT' | 'POST', fields: Record<string, unknown>) {
+async function submitTaskDecision(task: Task, path: string, method: 'PUT' | 'POST', fields: Record<string, unknown>, active: { current: boolean }) {
   const body = JSON.stringify({
     ...fields,
     decision: {
@@ -1291,12 +1331,18 @@ async function submitTaskDecision(task: Task, path: string, method: 'PUT' | 'POS
       assigned_to: task.assigned_to ?? null, claim: task.metadata?.dispatch_claim ?? null,
     },
   })
+  const send = () => apiFetch<{ receipt: { actor: string; decided_at: number } }>(path, { method, body })
+  let result
   try {
-    await apiFetch(path, { method, body })
+    result = await send()
   } catch (error) {
-    if (!(error instanceof ApiError) || !['NETWORK_ERROR', 'SERVER_ERROR', 'PARSE_ERROR'].includes(error.code)) throw error
-    await apiFetch(path, { method, body })
+    if (!active.current || !uncertainDecision(error)) throw error
+    result = await send()
   }
+  if (!result?.receipt?.actor || !Number.isFinite(result.receipt.decided_at)) {
+    throw new ApiError('PARSE_ERROR', 200, 'Missing decision receipt')
+  }
+  return `${result.receipt.actor} · ${new Date(result.receipt.decided_at * 1000).toISOString()}`
 }
 
 export function TaskDetailModal({
@@ -1306,8 +1352,10 @@ export function TaskDetailModal({
   onClose,
   onUpdate,
   onEdit,
-  onDelete
+  onDelete,
+  onReceipt,
 }: {
+  onReceipt?: (text: string) => void
   task: Task
   agents: Agent[]
   projects: Project[]
@@ -1332,6 +1380,13 @@ export function TaskDetailModal({
   const [reviews, setReviews] = useState<any[]>([])
   const [reviewStatus, setReviewStatus] = useState<'approved' | 'rejected'>('approved')
   const [reviewNotes, setReviewNotes] = useState('')
+  const decisionActive = useRef(false)
+  useLayoutEffect(() => {
+    decisionActive.current = true
+    return () => { decisionActive.current = false }
+  }, [])
+  const [needsCheck, setNeedsCheck] = useState(false)
+  const [receipt, setReceipt] = useState('')
   const [reviewing, setReviewing] = useState(false)
   const [retrying, setRetrying] = useState(false)
   const [retryError, setRetryError] = useState<string | null>(null)
@@ -1442,18 +1497,22 @@ export function TaskDetailModal({
 
   const handleSubmitReview = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (reviewing) return
+    if (reviewing || needsCheck || retrying || task.status === 'awaiting_owner') return
     setReviewing(true)
     try {
       setReviewError(null)
-      await submitTaskDecision(task, '/api/quality-review', 'POST', {
+      setReceipt('')
+      const recorded = await submitTaskDecision(task, '/api/quality-review', 'POST', {
         taskId: task.id, reviewer, status: reviewStatus, notes: reviewNotes,
-      })
+      }, decisionActive)
+      if (!decisionActive.current) return
+      setReceipt(`Review ${reviewStatus} by ${recorded}`)
       setReviewNotes('')
       await fetchReviews()
-      onUpdate()
+      if (decisionActive.current) onUpdate()
     } catch (error) {
-      setReviewError(error instanceof Error ? error.message : 'Failed to submit review')
+      if (uncertainDecision(error)) setNeedsCheck(true)
+      else setReviewError(error instanceof Error ? error.message : 'Failed to submit review')
     } finally {
       setReviewing(false)
     }
@@ -1613,9 +1672,15 @@ export function TaskDetailModal({
           )}
         </div>
 
-        {task.status === 'awaiting_owner' && task.error_message && (
+        {needsCheck && (
+          <div className="mx-3 p-2 text-sm">
+            <p role="alert">Could not confirm the decision. Check the latest task before acting again.</p>
+            <Button type="button" onClick={() => { onUpdate(); onClose() }}>Check task status</Button>
+          </div>
+        )}
+        {task.status === 'awaiting_owner' && (
           <p className="mx-6 mb-2 p-3 rounded-lg bg-orange-500/10 text-sm text-orange-400 whitespace-pre-wrap wrap-break-word">
-            {task.error_message}
+            <span>{task.error_message}</span> An operator must release this hold before work resumes.
           </p>
         )}
 
@@ -1628,18 +1693,22 @@ export function TaskDetailModal({
             {task.dispatch_attempts != null && task.dispatch_attempts > 0 && (
               <p className="text-2xs text-muted-foreground">Dispatch attempts: {task.dispatch_attempts}</p>
             )}
+            <p className="text-sm wrap-anywhere">{task.assigned_to?.trim() ? `Retry destination: ${task.assigned_to}` : 'Assign this task before retrying.'}</p>
             {retryError && <p role="alert" className="text-xs text-red-400">{retryError}</p>}
             <button
-              disabled={retrying}
+              disabled={retrying || reviewing || needsCheck || !task.assigned_to?.trim()}
               onClick={async () => {
                 setRetrying(true)
                 setRetryError(null)
                 try {
-                  await submitTaskDecision(task, `/api/tasks/${task.id}`, 'PUT', { retry: true })
+                  const recorded = await submitTaskDecision(task, `/api/tasks/${task.id}`, 'PUT', { retry: true }, decisionActive)
+                  if (!decisionActive.current) return
+                  onReceipt?.(`Retry for task #${task.id} confirmed by ${recorded}`)
                   onUpdate()
                   onClose()
                 } catch (error) {
-                  setRetryError(error instanceof Error ? error.message : 'Failed to retry task')
+                  if (uncertainDecision(error)) setNeedsCheck(true)
+                  else setRetryError(error instanceof Error ? error.message : 'Failed to retry task')
                 } finally {
                   setRetrying(false)
                 }
@@ -1653,7 +1722,7 @@ export function TaskDetailModal({
 
         {/* Content */}
         <div className="px-6 py-4">
-          <div className="flex gap-1.5 mb-4" role="tablist" aria-label={t('taskDetailTabs')}>
+          <div className="flex flex-wrap gap-1.5 mb-4" role="tablist" aria-label={t('taskDetailTabs')}>
             {(['details', 'comments', 'quality'] as const).map(tab => (
               <button
                 key={tab}
@@ -1899,8 +1968,9 @@ export function TaskDetailModal({
           {activeTab === 'quality' && (
             <div id="tabpanel-quality" role="tabpanel" aria-label={t('tabQualityReview')} className="mt-6">
               <h5 className="text-sm font-medium text-foreground mb-2">{t('aegisQualityReview')}</h5>
+              {receipt && <p role="status" className="text-sm wrap-anywhere">{receipt}</p>}
               {reviewError && (
-                <div className="text-xs text-red-400 mb-2">{reviewError}</div>
+                <div role="alert" className="text-xs text-red-400 mb-2">{reviewError}</div>
               )}
               {reviews.length > 0 ? (
                 <div className="space-y-2 mb-3">
@@ -1918,7 +1988,7 @@ export function TaskDetailModal({
                 <div className="text-xs text-muted-foreground mb-3">{t('noReviews')}</div>
               )}
               <form onSubmit={handleSubmitReview} className="space-y-2">
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2 [&>*]:min-w-0 [&>*]:max-w-full">
                   <input
                     type="text"
                     value={reviewer}
@@ -1941,7 +2011,7 @@ export function TaskDetailModal({
                     className="flex-1 bg-surface-1 text-foreground border border-border rounded-md px-2 py-1 text-xs"
                     placeholder={t('reviewNotesPlaceholder')}
                   />
-                  <Button type="submit" variant="success" size="xs" disabled={reviewing}>
+                  <Button type="submit" variant="success" size="xs" disabled={reviewing || retrying || needsCheck || task.status === 'awaiting_owner'}>
                     {t('submit')}
                   </Button>
                 </div>
@@ -2201,25 +2271,49 @@ function HermesCronSection() {
 
 // Create Task Modal Component (placeholder)
 function CreateTaskModal({
-  agents, 
-  projects,
-  onClose, 
-  onCreated 
-}: { 
+  agents, projects, projectFilter, ready, onClose, onCreated, onCheck,
+}: {
   agents: Agent[]
   projects: Project[]
+  projectFilter: string
+  ready: boolean
   onClose: () => void
-  onCreated: () => void
+  onCreated: (id: number, project: string, originalFilter: string) => void
+  onCheck: () => void
 }) {
+  const active = projects.filter(project => project.status !== 'archived')
+  const [pending, setPending] = useState(false)
+  const [uncertain, setUncertain] = useState(false)
+  const [failure, setFailure] = useState('')
+  const locked = useRef(false)
+  const errorRef = useRef<HTMLParagraphElement>(null)
+  const latestCreated = useRef(onCreated)
+  useLayoutEffect(() => { latestCreated.current = onCreated }, [onCreated])
+  const mounted = useRef(false)
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+  const [confirmedFilter, setConfirmedFilter] = useState(projectFilter)
+  useEffect(() => {
+    if (confirmedFilter !== projectFilter) setConfirmedFilter('')
+  }, [confirmedFilter, projectFilter])
   const [formData, setFormData] = useState({
     title: '',
     description: '',
     priority: 'medium' as Task['priority'],
-    project_id: projects[0]?.id ? String(projects[0].id) : '',
+    project_id: projectFilter === 'all' ? String(active[0]?.id ?? '') : projectFilter,
     assigned_to: '',
     tags: '',
     target_session: '',
   })
+  const validProject = confirmedFilter === projectFilter && active.some(p => String(p.id) === formData.project_id)
+  const message = failure || (ready && !validProject
+    ? active.length ? 'Choose an active project to confirm the destination.' : 'No active projects. Cancel and open Projects to add one.'
+    : '')
+  useEffect(() => {
+    if (message || pending) errorRef.current?.focus()
+  }, [message, pending])
   const t = useTranslations('taskBoard')
   const agentSessions = useAgentSessions(formData.assigned_to || undefined)
   const [isRecurring, setIsRecurring] = useState(false)
@@ -2251,7 +2345,7 @@ function CreateTaskModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
 
-    if (!formData.title.trim()) return
+    if (locked.current || !ready || !validProject || !formData.title.trim()) return
     if (isRecurring && !parsedSchedule) return
 
     const metadata: Record<string, unknown> = {}
@@ -2269,6 +2363,9 @@ function CreateTaskModal({
       metadata.target_session = formData.target_session
     }
 
+    locked.current = true
+    setPending(true)
+    setFailure('')
     try {
       // raw:true preserves reading the validation error body (details/error) on
       // !response.ok — 400/422 validation responses that apiFetch would not throw on.
@@ -2285,27 +2382,44 @@ function CreateTaskModal({
       })
 
       if (!response.ok) {
-        const errorData = await response.json()
-        const errorMsg = errorData.details ? errorData.details.join(', ') : errorData.error
-        throw new Error(errorMsg)
+        const data = await response.json().catch(() => ({}))
+        const details = Array.isArray(data.details) ? data.details.map((item: any) => item?.message ?? item).join(', ') : ''
+        throw new Error(details || data.error || 'Check the task fields and try again.')
       }
 
-      onCreated()
-      onClose()
+      const { task } = await response.json()
+      if (!Number.isSafeInteger(task?.id) || String(task.project_id) !== formData.project_id) {
+        throw new SyntaxError()
+      }
+      if (mounted.current) latestCreated.current(task.id, formData.project_id, projectFilter)
     } catch (error) {
-      log.error('Error creating task:', error)
+      if (!mounted.current) return
+      if (error instanceof SyntaxError || uncertainDecision(error)) {
+        setUncertain(true)
+        setFailure('Could not confirm creation. Check the board before creating another task.')
+      } else {
+        locked.current = false
+        setFailure(error instanceof Error ? error.message : 'Could not create task.')
+      }
+      setPending(false)
     }
   }
 
-  const dialogRef = useFocusTrap(onClose)
+  const dismiss = () => { if (!pending) onClose() }
+  const dialogRef = useFocusTrap(dismiss)
 
   return (
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4" onClick={(e) => { if (e.target === e.currentTarget) onClose() }}>
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="create-task-title" className="bg-card border border-border rounded-lg max-w-md w-full">
-        <form onSubmit={handleSubmit} className="p-6">
+    <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-4" onClick={(e) => { if (e.target === e.currentTarget) dismiss() }}>
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="create-task-title" className="bg-card border border-border rounded-lg max-w-md w-full min-w-0 max-h-[92dvh] overflow-y-auto wrap-anywhere">
+        <form onSubmit={handleSubmit} className="p-3 sm:p-6"
+          onKeyDown={event => {
+            if (pending && event.key === 'Tab') event.preventDefault()
+            if (event.key === 'Escape' && event.target instanceof HTMLSelectElement &&
+                globalThis.CSS?.supports?.('selector(:open)') && event.target.matches(':open')) event.stopPropagation()
+          }}>
           <h3 id="create-task-title" className="text-xl font-bold text-foreground mb-4">{t('createNewTask')}</h3>
           
-          <div className="space-y-4">
+          <fieldset disabled={pending || uncertain} className="min-w-0 space-y-4">
             <div>
               <label htmlFor="create-title" className="block text-sm text-muted-foreground mb-1">{t('fieldTitle')}</label>
               <input
@@ -2331,7 +2445,7 @@ function CreateTaskModal({
               <p className="text-[11px] text-muted-foreground mt-1">Tip: type <span className="font-mono">@</span> for mention autocomplete.</p>
             </div>
             
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid sm:grid-cols-2 gap-4">
               <div>
                 <label htmlFor="create-priority" className="block text-sm text-muted-foreground mb-1">{t('fieldPriority')}</label>
                 <select
@@ -2351,11 +2465,16 @@ function CreateTaskModal({
                 <label htmlFor="create-project" className="block text-sm text-muted-foreground mb-1">{t('fieldProject')}</label>
                 <select
                   id="create-project"
-                  value={formData.project_id}
-                  onChange={(e) => setFormData(prev => ({ ...prev, project_id: e.target.value }))}
+                  value={validProject ? formData.project_id : ''}
+                  onChange={(e) => {
+                    setConfirmedFilter(projectFilter)
+                    setFailure('')
+                    setFormData(prev => ({ ...prev, project_id: e.target.value }))
+                  }}
                   className="w-full bg-surface-1 text-foreground border border-border rounded-md px-3 py-2 focus:outline-hidden focus:ring-1 focus:ring-primary/50"
                 >
-                  {projects.map(project => (
+                  {!validProject && <option value="" disabled>Choose project</option>}
+                  {active.map(project => (
                     <option key={project.id} value={String(project.id)}>
                       {project.name} ({project.ticket_prefix})
                     </option>
@@ -2451,13 +2570,19 @@ function CreateTaskModal({
                 </div>
               )}
             </div>
-          </div>
+          </fieldset>
 
-          <div className="flex gap-3 mt-6">
-            <Button type="submit" className="flex-1" disabled={isRecurring && !parsedSchedule}>
+          {(pending || message) && (
+            <p role={pending ? 'status' : 'alert'} ref={errorRef} tabIndex={-1} className="mt-4 text-sm text-foreground">
+              {pending ? 'Creating…' : message}
+            </p>
+          )}
+          <div className="flex flex-wrap gap-3 mt-6">
+            {uncertain ? <Button type="button" className="h-auto whitespace-normal" onClick={onCheck}>Check board</Button> :
+            <Button type="submit" className="h-auto min-h-11 flex-auto whitespace-normal" disabled={pending || !ready || !validProject || (isRecurring && !parsedSchedule)}>
               {isRecurring ? t('createRecurringTask') : t('createTask')}
-            </Button>
-            <Button type="button" variant="secondary" onClick={onClose} className="flex-1">
+            </Button>}
+            <Button type="button" variant="secondary" disabled={pending} onClick={dismiss} className="h-auto min-h-11 flex-auto whitespace-normal">
               {t('cancel')}
             </Button>
           </div>
