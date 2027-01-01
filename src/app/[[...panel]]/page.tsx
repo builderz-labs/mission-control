@@ -132,6 +132,7 @@ export default function Home() {
 
   // Connect to SSE for real-time local DB events (tasks, agents, chat, etc.)
   useServerEvents()
+  const [projectsPreloaded, setProjectsPreloaded] = useState(false)
   const [isClient, setIsClient] = useState(false)
   const [stepStatuses, setStepStatuses] = useState<Record<string, 'pending' | 'done'>>(
     () => Object.fromEntries(STEP_KEYS.map(k => [k, 'pending']))
@@ -421,9 +422,12 @@ export default function Home() {
             if (sessionsData?.sessions) setSessions(sessionsData.sessions as Parameters<typeof setSessions>[0])
           })
       })(),
-      apiFetch<{ projects?: unknown }>('/api/projects')
+      apiFetch<{ projects?: unknown }>('/api/projects', { cache: 'no-store' })
         .then((projectsData) => {
-          if (projectsData?.projects) setProjects(projectsData.projects as Parameters<typeof setProjects>[0])
+          if (Array.isArray(projectsData?.projects)) {
+            setProjects(projectsData.projects)
+            setProjectsPreloaded(true)
+          }
         })
         .finally(() => { markStep('projects') }),
       // Memory graph can be slow — don't block boot
@@ -444,21 +448,26 @@ export default function Home() {
   // eslint-disable-next-line react-hooks/exhaustive-deps -- boot once on mount, not on every pathname change
   }, [connect, router, setCurrentUser, setDashboardMode, setGatewayAvailable, setLocalSessionsAvailable, setCapabilitiesChecked, setSubscription, setUpdateAvailable, setShowOnboarding, setAgents, setSessions, setProjects, setInterfaceMode, setMemoryGraphAgents, setSkillsData])
 
+  // Returning from onboarding requires a fresh project list.
+  useEffect(() => {
+    if (showOnboarding && projectsPreloaded) setProjectsPreloaded(false)
+  }, [showOnboarding, projectsPreloaded])
+
   if (!isClient || !bootComplete) {
     return <Loader variant="page" steps={isClient ? initSteps : undefined} />
   }
 
   return (
-    <div className="flex h-screen bg-background overflow-hidden">
+    <div className="flex h-dvh flex-col md:flex-row bg-background overflow-hidden">
       <a href="#main-content" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:top-2 focus:left-2 focus:px-4 focus:py-2 focus:bg-primary focus:text-primary-foreground focus:rounded-md focus:text-sm focus:font-medium">
         {tc('skipToMainContent')}
       </a>
 
       {/* Left: Icon rail navigation (hidden on mobile, shown as bottom bar instead) */}
-      {!showOnboarding && <NavRail />}
+      {!showOnboarding && <NavRail projectsPreloaded={projectsPreloaded} />}
 
       {/* Center: Header + Content */}
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex-1 flex flex-col min-w-0 min-h-0">
         {!showOnboarding && (
           <>
             <HeaderBar />
@@ -470,7 +479,7 @@ export default function Home() {
         )}
         <main
           id="main-content"
-          className={`flex-1 overflow-auto pb-16 md:pb-0 ${showOnboarding ? 'pointer-events-none select-none blur-[2px] opacity-30' : ''}`}
+          className={`flex-1 overflow-auto ${showOnboarding ? 'pointer-events-none select-none blur-[2px] opacity-30' : ''}`}
           role="main"
           aria-hidden={showOnboarding}
         >
@@ -537,11 +546,11 @@ function ContentRouter({ tab }: { tab: string }) {
   // Guard: show nudge for non-essential panels in essential mode
   if (interfaceMode === 'essential' && !ESSENTIAL_PANELS.has(tab)) {
     return (
-      <div className="flex flex-col items-center justify-center py-24 text-center gap-4">
+      <div className="flex flex-col items-center justify-center px-4 py-12 text-center gap-4">
         <p className="text-sm text-muted-foreground">
           {tp('availableInFullMode', { panel: panelName })}
         </p>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap justify-center items-center gap-2">
           <Button
             variant="outline"
             size="sm"

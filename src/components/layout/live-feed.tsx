@@ -4,6 +4,7 @@ import { useMissionControl } from '@/store'
 import { useEffect, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { useNavigateToPanel } from '@/lib/navigation'
+import { AgentAvatar } from '@/components/ui/agent-avatar'
 import { Button } from '@/components/ui/button'
 
 export function LiveFeed() {
@@ -77,9 +78,9 @@ export function LiveFeed() {
   }
 
   return (
-    <div className={`w-72 h-full bg-card border-l border-border flex flex-col shrink-0${hasCollapsed ? ' slide-in-right' : ''}`}>
+    <div className={`w-[min(18rem,30vw)] h-full bg-card border-l border-border flex flex-col shrink-0${hasCollapsed ? ' slide-in-right' : ''}`}>
       {/* Header */}
-      <div className="h-10 px-3 flex items-center justify-between border-b border-border shrink-0">
+      <div className="min-h-10 px-3 flex flex-wrap items-center justify-between border-b border-border shrink-0">
         <div className="flex items-center gap-2">
           <div className="w-1.5 h-1.5 rounded-full bg-green-500 pulse-dot" />
           <span className="text-xs font-semibold text-foreground">{t('liveFeed')}</span>
@@ -116,7 +117,7 @@ export function LiveFeed() {
         {feedItems.length === 0 ? (
           <div className="px-3 py-8 text-center">
             <p className="text-xs text-muted-foreground">{t('noActivityYet')}</p>
-            <p className="text-2xs text-muted-foreground/60 mt-1">
+            <p className="text-2xs text-muted-foreground mt-1">
               {isLocal
                 ? t('eventsAppearLocal')
                 : t('eventsStreamGateway')}
@@ -132,7 +133,7 @@ export function LiveFeed() {
       </div>
 
       {/* Active sessions mini-list */}
-      <div className="border-t border-border px-3 py-2 shrink-0">
+      <div className="border-t border-border px-3 py-2 shrink-0 max-h-[35dvh] overflow-auto">
         <div className="text-2xs font-medium text-muted-foreground mb-1.5">{t('activeSessions')}</div>
         <div className="space-y-1">
           {sessions.filter(s => s.active).slice(0, 4).map(session => (
@@ -161,23 +162,25 @@ function FeedItem({ item }: { item: { id: string; type: string; level: string; m
     ? 'bg-amber-500'
     : item.level === 'debug'
     ? 'bg-gray-500'
-    : 'bg-blue-500/50'
+    : 'bg-primary'
 
   const timeStr = formatRelativeTime(item.timestamp)
 
   return (
-    <div className="px-3 py-2 hover:bg-secondary/50 transition-smooth group">
-      <div className="flex items-start gap-2">
-        <div className={`w-1.5 h-1.5 rounded-full mt-1.5 shrink-0 ${levelIndicator}`} />
-        <div className="flex-1 min-w-0">
-          <p className="text-xs text-foreground/90 leading-relaxed wrap-break-word">
-            {item.message.length > 120 ? item.message.slice(0, 120) + '...' : item.message}
-          </p>
-          <div className="flex items-center gap-1.5 mt-0.5">
-            <span className="text-2xs text-muted-foreground font-mono-tight">{item.source}</span>
-            <span className="text-2xs text-muted-foreground/50">·</span>
-            <span className="text-2xs text-muted-foreground">{timeStr}</span>
-          </div>
+    <div className="mc-operation flex items-start gap-2 px-3 hover:bg-secondary/50">
+      <div className="mc-operation-mark w-5 shrink-0 pt-2">
+        {item.type === 'activity' ? <AgentAvatar name={item.source} size="xs" /> : (
+          <span className={`block w-1.5 h-1.5 rounded-full mt-1.5 ${levelIndicator}`} />
+        )}
+      </div>
+      <div className="flex-1 min-w-0 py-2">
+        <p className="text-xs text-foreground leading-relaxed wrap-anywhere">
+          {item.message.length > 120 ? item.message.slice(0, 120) + '...' : item.message}
+        </p>
+        <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+          <span className="text-2xs font-semibold text-foreground wrap-anywhere">{item.source}</span>
+          <span className="text-2xs text-muted-foreground">·</span>
+          <span className="text-2xs tabular-nums text-muted-foreground">{timeStr}</span>
         </div>
       </div>
     </div>

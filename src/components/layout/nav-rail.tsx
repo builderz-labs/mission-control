@@ -1,7 +1,8 @@
 'use client'
 
+import { allowShellShortcut, composing } from '@/components/ui/shell-keyboard'
 import Image from 'next/image'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useTranslations } from 'next-intl'
 import { useMissionControl } from '@/store'
 import { useNavigateToPanel, usePrefetchPanel } from '@/lib/navigation'
@@ -126,7 +127,7 @@ const gatewayOnlyPanels = new Set([
 ])
 const adminOnlyPanels = new Set<string>([])
 
-export function NavRail() {
+export function NavRail({ projectsPreloaded = false }: { projectsPreloaded?: boolean }) {
   const { activeTab, connection, dashboardMode, currentUser, activeTenant, tenants, osUsers, setActiveTenant, fetchTenants, fetchOsUsers, activeProject, projects, setActiveProject, fetchProjects, sidebarExpanded, collapsedGroups, toggleSidebar, toggleGroup, defaultOrgName, interfaceMode, setInterfaceMode } = useMissionControl()
   const navigateToPanel = useNavigateToPanel()
   const prefetchPanel = usePrefetchPanel()
@@ -155,23 +156,22 @@ export function NavRail() {
     })
   }
 
-  // Fetch tenants, OS users, and projects for admin users
   useEffect(() => {
     if (isAdmin) {
       fetchTenants()
       fetchOsUsers()
-      fetchProjects()
     }
-  }, [isAdmin, fetchTenants, fetchOsUsers, fetchProjects])
+  }, [isAdmin, fetchTenants, fetchOsUsers])
 
-  // Re-fetch projects and clear active project when tenant changes
+  // Only the first admin render can reuse the boot request. Always refresh
+  // after a tenant change or promotion, including a return to the first tenant.
+  const reuseBootProjects = useRef(projectsPreloaded && isAdmin)
   useEffect(() => {
-    if (isAdmin) {
-      setActiveProject(null)
-      fetchProjects()
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTenant?.id])
+    if (!isAdmin) return
+    setActiveProject(null)
+    if (!reuseBootProjects.current) fetchProjects()
+    reuseBootProjects.current = false
+  }, [activeTenant?.id, isAdmin, fetchProjects, setActiveProject])
 
   // In local mode, hide gateway-only panels. Non-admin users don't see admin-only panels.
   // In essential mode, hide non-essential panels.
@@ -223,7 +223,7 @@ export function NavRail() {
   // Keyboard shortcut: [ to toggle sidebar
   useEffect(() => {
     function handleKey(e: KeyboardEvent) {
-      if (e.key === '[' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || (e.target as HTMLElement)?.isContentEditable)) {
+      if (e.key === '[' && !e.metaKey && !e.ctrlKey && allowShellShortcut(e)) {
         e.preventDefault()
         toggleSidebar()
       }
@@ -238,13 +238,13 @@ export function NavRail() {
       <nav
         role="navigation"
         aria-label="Main navigation"
-        className={`hidden md:flex flex-col bg-linear-to-b from-card to-background border-r border-border shrink-0 transition-all duration-200 ease-in-out ${
-          sidebarExpanded ? 'w-[220px]' : 'w-14'
+        className={`hidden md:flex flex-col bg-card border-r border-border/70 shrink-0 transition-all duration-200 ease-in-out ${
+          sidebarExpanded ? 'w-[clamp(220px,15rem,32vw)]' : 'w-14'
         }`}
       >
         {/* Header: Logo + toggle */}
         <div className={`flex items-center shrink-0 ${sidebarExpanded ? 'px-3 py-3 gap-2.5' : 'flex-col py-3 gap-2'}`}>
-          <div className="w-9 h-9 rounded-lg overflow-hidden bg-background border border-border/50 flex items-center justify-center shrink-0 hover:border-void-cyan/40 hover:glow-cyan transition-smooth">
+          <div className="w-9 h-9 overflow-hidden flex items-center justify-center shrink-0">
             <Image
               src="/brand/mc-logo-128.png"
               alt="Mission Control logo"
@@ -254,8 +254,8 @@ export function NavRail() {
             />
           </div>
           {sidebarExpanded && (
-            <div className="flex items-baseline gap-2 truncate flex-1 min-w-0">
-              <span className="text-sm font-semibold text-foreground truncate">Mission Control</span>
+            <div className="flex flex-col flex-1 min-w-0">
+              <span className="text-sm font-semibold text-foreground leading-tight wrap-anywhere">Mission Control</span>
               <span className="text-2xs text-muted-foreground font-mono-tight shrink-0">v{APP_VERSION}</span>
             </div>
           )}
@@ -263,6 +263,7 @@ export function NavRail() {
             variant="ghost"
             size="icon-xs"
             onClick={toggleSidebar}
+            aria-expanded={sidebarExpanded}
             title={sidebarExpanded ? tn('collapseSidebar') : tn('expandSidebar')}
             className="shrink-0"
           >
@@ -289,10 +290,11 @@ export function NavRail() {
               {sidebarExpanded && group.label && (
                 <Button
                   variant="ghost"
+                  aria-expanded={!collapsedGroups.includes(group.id)}
                   onClick={() => toggleGroup(group.id)}
-                  className="w-full flex items-center justify-between px-3 mt-3 mb-1 h-auto py-0 rounded-none hover:bg-transparent group/header"
+                  className="w-full flex items-center justify-between px-4 mt-1 h-auto min-h-7 py-1 rounded-none hover:bg-transparent group/header"
                 >
-                  <span className="text-[10px] tracking-wider text-muted-foreground/60 font-semibold select-none">
+                  <span className="text-xs tracking-wide text-muted-foreground font-semibold select-none">
                     {group.label}
                   </span>
                   <svg
@@ -302,7 +304,7 @@ export function NavRail() {
                     strokeWidth="1.5"
                     strokeLinecap="round"
                     strokeLinejoin="round"
-                    className={`w-3 h-3 text-muted-foreground/40 group-hover/header:text-muted-foreground transition-transform duration-150 ${
+                    className={`w-3 h-3 text-muted-foreground group-hover/header:text-muted-foreground transition-transform duration-150 ${
                       collapsedGroups.includes(group.id) ? '-rotate-90' : ''
                     }`}
                   >
@@ -312,11 +314,7 @@ export function NavRail() {
               )}
 
               {/* Group items */}
-              <div
-                className={`overflow-hidden transition-all duration-150 ease-in-out ${
-                  sidebarExpanded && collapsedGroups.includes(group.id) ? 'max-h-0 opacity-0' : 'max-h-[500px] opacity-100'
-                }`}
-              >
+              <div hidden={sidebarExpanded && collapsedGroups.includes(group.id)}>
                 <div className={`flex flex-col ${sidebarExpanded ? 'gap-0.5 px-2' : 'items-center gap-1'}`}>
                   {group.items.map((item) => {
                     if (item.children) {
@@ -340,24 +338,23 @@ export function NavRail() {
                           <div className="flex items-center w-full">
                             <Button
                               variant="ghost"
-                              onClick={() => { navigateToPanel(item.id); if (!isParentExpanded) toggleParent(item.id) }}
-                              onMouseEnter={() => { prefetchPanel(item.id); item.children?.forEach(child => prefetchPanel(child.id)) }}
+                              aria-current={childActive && !isParentExpanded ? 'page' : undefined}
+                              onClick={() => { navigateToPanel(item.children![0].id); if (!isParentExpanded) toggleParent(item.id) }}
+                              onMouseEnter={() => { item.children?.forEach(child => prefetchPanel(child.id)) }}
                               onFocus={() => item.children?.forEach(child => prefetchPanel(child.id))}
-                              className={`flex-1 flex items-center gap-2 px-2 py-1.5 h-auto rounded-lg rounded-r-none text-left justify-start relative ${
-                                activeTab === item.id
-                                  ? 'bg-primary/15 text-primary hover:bg-primary/20'
-                                  : childActive && !isParentExpanded
-                                    ? 'bg-primary/10 text-primary/80 hover:bg-primary/15'
-                                    : ''
+                              className={`min-w-0 flex-1 flex items-center gap-2 px-2 py-1.5 h-auto rounded-lg rounded-r-none text-left justify-start relative ${
+                                childActive && !isParentExpanded ? 'bg-primary/10 text-foreground font-semibold hover:bg-primary/15' : ''
                               }`}
                             >
-                              {activeTab === item.id && (
+                              {childActive && !isParentExpanded && (
                                 <div className="absolute left-0 top-1/2 -translate-y-1/2 w-[3px] h-4 bg-primary rounded-r-full" />
                               )}
                               <div className="w-5 h-5 shrink-0">{item.icon}</div>
                               <span className="text-sm truncate flex-1">{item.label}</span>
                             </Button>
                             <button
+                              aria-label={item.label}
+                              aria-expanded={isParentExpanded}
                               onClick={(e) => { e.stopPropagation(); toggleParent(item.id) }}
                               className="px-1.5 py-1.5 rounded-r-lg hover:bg-secondary/50 transition-colors"
                             >
@@ -376,11 +373,7 @@ export function NavRail() {
                               </svg>
                             </button>
                           </div>
-                          <div
-                            className={`overflow-hidden transition-all duration-150 ease-in-out ${
-                              isParentExpanded ? 'max-h-[200px] opacity-100' : 'max-h-0 opacity-0'
-                            }`}
-                          >
+                          <div hidden={!isParentExpanded}>
                             <div className="flex flex-col gap-0.5 pl-4 mt-0.5">
                               {item.children.map(child => (
                                 <NavButton
@@ -413,49 +406,48 @@ export function NavRail() {
               </div>
             </div>
           ))}
-        </div>
-
-        {/* Promo banners */}
-        {sidebarExpanded && (
-          <div className="px-2 pb-2 space-y-2 shrink-0">
-            <a
-              href="https://x.com/nykdotdev/status/2022996371922649192?s=20"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="block rounded-lg border border-border/50 bg-surface-1 hover:bg-surface-2 hover:border-primary/30 transition-all duration-200 p-2 group"
-            >
-              <div className="flex items-center gap-1.5 mb-0.5">
-                <span className="text-2xs font-semibold text-foreground group-hover:text-primary transition-colors">xint</span>
-                <span className="text-[9px] px-1 py-px rounded bg-primary/15 text-primary font-mono">CLI</span>
-              </div>
-              <p className="text-[10px] text-muted-foreground/70 leading-snug">X power tools for agents.</p>
-            </a>
-            <a
-              href="https://builderz.dev"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="block rounded-lg border border-void-cyan/20 bg-linear-to-br from-void-cyan/5 to-transparent hover:from-void-cyan/10 hover:border-void-cyan/40 transition-all duration-200 p-2 group"
-            >
-              <div className="flex items-center gap-1.5 mb-0.5">
-                <span className="text-2xs font-bold text-foreground group-hover:text-void-cyan transition-colors">builderz</span>
-                <span className="text-[9px] px-1 py-px rounded bg-void-cyan/15 text-void-cyan">.dev</span>
-              </div>
-              <p className="text-[10px] text-muted-foreground/70 leading-snug">AI-native dev shop · Solana experts.</p>
-            </a>
-          </div>
-        )}
-
-        {/* Attribution */}
-        {sidebarExpanded && (
-          <div className="px-3 pb-1">
-            <p className="text-[10px] text-muted-foreground/30 text-center">
-              Built with care by{' '}
-              <a href="https://x.com/nykdotdev" target="_blank" rel="noopener noreferrer" className="text-muted-foreground/50 hover:text-primary transition-colors">
-                nyk
+          {/* Promo banners */}
+          {sidebarExpanded && (
+            <div className="mx-3 mt-4 border-t border-border pt-2">
+              <a
+                href="https://x.com/nykdotdev/status/2022996371922649192?s=20"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="block rounded-md hover:bg-secondary p-2 group"
+              >
+                <div className="flex items-center gap-1.5 mb-0.5">
+                  <span className="text-2xs font-semibold text-foreground group-hover:text-primary transition-colors">xint</span>
+                  <span className="text-[9px] px-1 py-px rounded bg-primary/15 text-primary font-mono">CLI</span>
+                </div>
+                <p className="text-xs text-muted-foreground leading-snug">X power tools for agents.</p>
               </a>
-            </p>
-          </div>
-        )}
+              <a
+                href="https://builderz.dev"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="block rounded-md hover:bg-secondary p-2 group"
+              >
+                <div className="flex items-center gap-1.5 mb-0.5">
+                  <span className="text-2xs font-bold text-foreground group-hover:text-void-cyan transition-colors">builderz</span>
+                  <span className="text-[9px] px-1 py-px rounded bg-void-cyan/15 text-void-cyan">.dev</span>
+                </div>
+                <p className="text-xs text-muted-foreground leading-snug">AI-native dev shop · Solana experts.</p>
+              </a>
+            </div>
+          )}
+
+          {/* Attribution */}
+          {sidebarExpanded && (
+            <div className="px-3 pb-1">
+              <p className="text-xs text-muted-foreground text-center">
+                Built with care by{' '}
+                <a href="https://x.com/nykdotdev" target="_blank" rel="noopener noreferrer" className="text-muted-foreground hover:text-primary transition-colors">
+                  nyk
+                </a>
+              </p>
+            </div>
+          )}
+        </div>
 
         {/* Context switcher (profile-style, bottom of sidebar) */}
         <ContextSwitcher
@@ -503,19 +495,19 @@ function NavButton({ item, active, expanded, onClick, onPrefetch, nested }: {
         onMouseEnter={onPrefetch}
         onFocus={onPrefetch}
         aria-current={active ? 'page' : undefined}
-        className={`w-full flex items-center gap-2 px-2 h-auto rounded-lg text-left justify-start relative ${
+        className={`w-full flex items-center gap-2 px-2 h-auto rounded-md whitespace-normal text-left justify-start relative ${
           nested ? 'py-1' : 'py-1.5'
         } ${
           active
-            ? 'bg-primary/15 text-primary hover:bg-primary/20'
+            ? 'bg-primary/10 text-foreground font-semibold hover:bg-primary/15'
             : ''
         }`}
       >
         {active && (
-          <span className="absolute left-0 w-0.5 h-5 bg-void-cyan rounded-r glow-cyan" />
+          <span className="absolute left-0 w-0.5 h-5 bg-primary rounded-r" />
         )}
         <div className={`shrink-0 ${nested ? 'w-4 h-4' : 'w-5 h-5'}`}>{item.icon}</div>
-        <span className={`truncate ${nested ? 'text-xs' : 'text-sm'}`}>{item.label}</span>
+        <span className={`min-w-0 wrap-anywhere ${nested ? 'text-xs' : 'text-sm'}`}>{item.label}</span>
       </Button>
     )
   }
@@ -531,7 +523,7 @@ function NavButton({ item, active, expanded, onClick, onPrefetch, nested }: {
       aria-current={active ? 'page' : undefined}
       className={`rounded-lg group relative ${
         active
-          ? 'bg-primary/15 text-primary hover:bg-primary/20'
+          ? 'bg-primary/10 text-foreground font-semibold hover:bg-primary/15'
           : ''
       }`}
     >
@@ -562,29 +554,32 @@ function MobileBottomBar({ activeTab, navigateToPanel, groups, items }: {
 
   return (
     <>
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-50 bg-card/95 backdrop-blur-lg border-t border-border safe-area-bottom">
-        <div className="flex items-center justify-around px-1 h-14">
+      <nav aria-label="Main navigation" className="@container md:hidden order-last shrink-0 bg-card border-t border-border safe-area-bottom">
+        <div className="flex items-center px-1 min-h-14 @max-[17rem]:grid @max-[17rem]:grid-cols-6 @max-[17rem]:[&>button]:col-span-2 @max-[17rem]:[&>button:nth-last-child(-n+2)]:col-span-3 @max-[17rem]:[&>button>div]:hidden">
           {priorityItems.map((item) => (
             <Button
               key={item.id}
               variant="ghost"
+              aria-current={activeTab === item.id ? 'page' : undefined}
               onClick={() => navigateToPanel(item.id)}
-              className={`flex flex-col items-center justify-center gap-0.5 px-2 py-2 rounded-lg min-w-[48px] min-h-[48px] h-auto ${
+              className={`flex flex-col items-center justify-center gap-0.5 flex-1 px-0.5 py-1 rounded-md min-w-0 min-h-[48px] h-auto ${
                 activeTab === item.id
-                  ? 'text-primary hover:text-primary'
+                  ? 'bg-primary/10 text-foreground font-bold'
                   : ''
               }`}
             >
               <div className="w-5 h-5">{item.icon}</div>
-              <span className="text-[10px] font-medium truncate">{item.label}</span>
+              <span className="text-[0.6875rem] w-full leading-tight whitespace-normal wrap-anywhere">{item.label}</span>
             </Button>
           ))}
           {/* More button */}
           <Button
             variant="ghost"
-            onClick={() => setSheetOpen(true)}
-            className={`flex flex-col items-center justify-center gap-0.5 px-2 py-2 rounded-lg min-w-[48px] min-h-[48px] h-auto relative ${
-              moreIsActive ? 'text-primary hover:text-primary' : ''
+            aria-haspopup="dialog"
+            aria-expanded={sheetOpen}
+            onClick={event => { event.currentTarget.focus(); setSheetOpen(true) }}
+            className={`flex flex-col items-center justify-center gap-0.5 flex-1 px-0.5 py-1 rounded-md min-w-0 min-h-[48px] h-auto relative ${
+              moreIsActive ? 'bg-primary/10 text-foreground font-bold' : ''
             }`}
           >
             <div className="w-5 h-5">
@@ -594,7 +589,7 @@ function MobileBottomBar({ activeTab, navigateToPanel, groups, items }: {
                 <circle cx="12" cy="8" r="1.5" />
               </svg>
             </div>
-            <span className="text-[10px] font-medium">{tn('more')}</span>
+            <span className="text-[0.6875rem] w-full leading-tight whitespace-normal wrap-anywhere">{tn('more')}</span>
             {moreIsActive && (
               <span className="absolute top-1.5 right-2.5 w-1.5 h-1.5 rounded-full bg-primary" />
             )}
@@ -621,49 +616,41 @@ function MobileBottomSheet({ open, onClose, activeTab, navigateToPanel, groups }
   navigateToPanel: (tab: string) => void
   groups: NavGroup[]
 }) {
-  // Track mount state for animation
-  const [visible, setVisible] = useState(false)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const tn = useTranslations('nav')
+  const tc = useTranslations('common')
 
   useEffect(() => {
-    if (open) {
-      // Mount first, then animate in on next frame
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => setVisible(true))
-      })
-    } else {
-      setVisible(false)
+    const sheet = dialog.current
+    if (!sheet || !open) return
+    const desktop = window.matchMedia('(min-width: 48rem)')
+    const dismiss = () => sheet.close()
+    sheet.showModal()
+    desktop.addEventListener('change', dismiss)
+    return () => {
+      desktop.removeEventListener('change', dismiss)
+      sheet.close()
     }
   }, [open])
-
-  // Handle close with animation
-  function handleClose() {
-    setVisible(false)
-    setTimeout(onClose, 200) // match transition duration
-  }
 
   if (!open) return null
 
   return (
-    <div className="md:hidden fixed inset-0 z-60">
-      {/* Backdrop */}
-      <div
-        className={`absolute inset-0 bg-black/40 transition-opacity duration-200 ${
-          visible ? 'opacity-100' : 'opacity-0'
-        }`}
-        onClick={handleClose}
-      />
-
-      {/* Sheet */}
-      <div
-        className={`absolute bottom-0 left-0 right-0 bg-card rounded-t-lg max-h-[70vh] overflow-y-auto safe-area-bottom transition-transform duration-200 ease-out ${
-          visible ? 'translate-y-0' : 'translate-y-full'
-        }`}
-      >
-        {/* Drag handle */}
-        <div className="flex justify-center pt-3 pb-2">
-          <div className="w-10 h-1 rounded-full bg-muted-foreground/30" />
+    <dialog
+      ref={dialog}
+      onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation() }}
+      aria-label={tn('more')}
+      onClose={onClose}
+      onClick={event => {
+        if (event.target === event.currentTarget) dialog.current?.close()
+      }}
+      className="fixed inset-x-0 top-auto bottom-0 m-0 max-h-[85dvh] w-full max-w-none overflow-y-auto overscroll-contain rounded-t-lg bg-card text-foreground backdrop:bg-black/50"
+    >
+      <div className="safe-area-bottom">
+        <div className="flex items-center justify-between px-4 py-1">
+          <h2 className="font-semibold">{tn('more')}</h2>
+          <Button variant="ghost" className="min-h-11" onClick={() => dialog.current?.close()}>{tc('close')}</Button>
         </div>
-
         {/* Grouped navigation */}
         <div className="px-4 pb-6">
           {groups.map((group, groupIndex) => (
@@ -672,29 +659,30 @@ function MobileBottomSheet({ open, onClose, activeTab, navigateToPanel, groups }
 
               {/* Group header */}
               <div className="px-1 pt-1 pb-2">
-                <span className="text-[10px] tracking-wider text-muted-foreground/60 font-semibold">
+                <span className="text-xs tracking-wide text-muted-foreground font-semibold">
                   {group.label || 'CORE'}
                 </span>
               </div>
 
               {/* 2-column grid — flatten nested children for mobile */}
-              <div className="grid grid-cols-2 gap-1.5">
+              <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))] gap-1">
                 {group.items.flatMap(item => item.children ? item.children : [item]).map((item) => (
                   <Button
                     key={item.id}
                     variant="ghost"
                     onClick={() => {
                       navigateToPanel(item.id)
-                      handleClose()
+                      dialog.current?.close()
                     }}
-                    className={`flex items-center gap-2.5 px-3 min-h-[48px] h-auto rounded-lg justify-start ${
+                    aria-current={activeTab === item.id ? 'page' : undefined}
+                    className={`flex items-center text-left whitespace-normal gap-2.5 px-2 min-h-[48px] h-auto rounded-lg justify-start ${
                       activeTab === item.id
-                        ? 'bg-primary/15 text-primary hover:bg-primary/20'
+                        ? 'bg-primary/10 text-foreground font-semibold hover:bg-primary/15'
                         : 'text-foreground'
                     }`}
                   >
                     <div className="w-5 h-5 shrink-0">{item.icon}</div>
-                    <span className="text-xs font-medium truncate">{item.label}</span>
+                    <span className="min-w-0 text-sm wrap-anywhere">{item.label}</span>
                   </Button>
                 ))}
               </div>
@@ -702,7 +690,7 @@ function MobileBottomSheet({ open, onClose, activeTab, navigateToPanel, groups }
           ))}
         </div>
       </div>
-    </div>
+    </dialog>
   )
 }
 
@@ -829,6 +817,7 @@ function ContextSwitcher({ currentUser, isAdmin, isLocal, isConnected, tenants, 
   const linkedUsernames = new Set(tenants.map(t => t.linux_user))
   const unlinkedOsUsers = osUsers.filter(u => !linkedUsernames.has(u.username) && !u.is_process_owner)
   const [open, setOpen] = useState(false)
+  const contextTrigger = useRef<HTMLButtonElement>(null)
   const [createMode, setCreateMode] = useState(false)
   const [createForm, setCreateForm] = useState({ username: '', display_name: '', gateway_port: '', install_openclaw: true, install_claude: false, install_codex: false })
   const [creating, setCreating] = useState(false)
@@ -843,10 +832,24 @@ function ContextSwitcher({ currentUser, isAdmin, isLocal, isConnected, tenants, 
   const connectionDotClass = isLocal ? 'bg-void-cyan' : isConnected ? 'bg-green-500' : 'bg-red-500'
 
   return (
-    <div className={`shrink-0 relative ${expanded ? 'px-3 pb-3' : 'flex flex-col items-center pb-3'}`}>
+    <div
+      onKeyDown={event => {
+        if (open && event.key === 'Escape' && !event.defaultPrevented && !composing(event.nativeEvent)) {
+          event.preventDefault()
+          event.stopPropagation()
+          setOpen(false)
+          contextTrigger.current?.focus()
+        }
+      }}
+      onBlur={event => {
+        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false)
+      }}
+      className={`shrink-0 relative ${expanded ? 'px-3 pb-3' : 'flex flex-col items-center pb-3'}`}>
       {/* Trigger */}
       <Button
         variant="ghost"
+        ref={contextTrigger}
+        aria-expanded={open}
         onClick={() => setOpen(!open)}
         title={expanded ? undefined : `${userName} · ${contextLine} · ${connectionLabel}`}
         className={`flex items-center rounded-lg ${
@@ -900,7 +903,7 @@ function ContextSwitcher({ currentUser, isAdmin, isLocal, isConnected, tenants, 
       {open && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div className={`absolute z-50 bg-popover border border-border rounded-lg shadow-xl min-w-[220px] max-h-[400px] overflow-y-auto ${
+          <div data-context-menu className={`absolute z-[55] bg-popover border border-border rounded-md shadow-lg w-72 max-h-[min(26rem,70dvh)] overflow-y-auto overscroll-contain ${
             expanded ? 'bottom-full mb-1 left-3 right-3' : 'bottom-full mb-1 left-1'
           }`}>
             {/* User info header */}
@@ -938,10 +941,11 @@ function ContextSwitcher({ currentUser, isAdmin, isLocal, isConnected, tenants, 
 
             {/* Interface mode toggle */}
             <div className="mx-2 border-t border-border my-1" />
-            <div className="px-3 py-1.5 flex items-center justify-between">
+            <div className="px-3 py-1.5 flex flex-wrap gap-2 items-center justify-between">
               <span className="text-xs text-muted-foreground">{tcs('interface')}</span>
-              <div className="flex rounded-md border border-border overflow-hidden">
+              <div className="flex flex-wrap gap-1">
                 <button
+                  aria-pressed={interfaceMode === 'essential'}
                   onClick={async () => {
                     if (interfaceMode === 'essential') return
                     setInterfaceMode('essential')
@@ -949,25 +953,26 @@ function ContextSwitcher({ currentUser, isAdmin, isLocal, isConnected, tenants, 
                     if (!essentialIds.has(activeTab)) navigateToPanel('overview')
                     try { await apiFetch('/api/settings', { method: 'PUT', body: JSON.stringify({ settings: { 'general.interface_mode': 'essential' } }) }) } catch {}
                   }}
-                  className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium transition-colors ${
+                  className={`flex items-center gap-1 px-2 min-h-8 rounded text-xs transition-colors ${
                     interfaceMode === 'essential'
-                      ? 'bg-void-amber/15 text-void-amber'
-                      : 'text-muted-foreground/60 hover:text-muted-foreground'
+                      ? 'bg-void-amber/15 text-foreground font-semibold'
+                      : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
                   <span className={`w-1.5 h-1.5 rounded-full ${interfaceMode === 'essential' ? 'bg-void-amber' : 'bg-muted-foreground/30'}`} />
                   {tcs('essential')}
                 </button>
                 <button
+                  aria-pressed={interfaceMode === 'full'}
                   onClick={async () => {
                     if (interfaceMode === 'full') return
                     setInterfaceMode('full')
                     try { await apiFetch('/api/settings', { method: 'PUT', body: JSON.stringify({ settings: { 'general.interface_mode': 'full' } }) }) } catch {}
                   }}
-                  className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium transition-colors border-l border-border ${
+                  className={`flex items-center gap-1 px-2 min-h-8 rounded text-xs transition-colors ${
                     interfaceMode === 'full'
-                      ? 'bg-void-cyan/15 text-void-cyan'
-                      : 'text-muted-foreground/60 hover:text-muted-foreground'
+                      ? 'bg-void-cyan/15 text-foreground font-semibold'
+                      : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
                   <span className={`w-1.5 h-1.5 rounded-full ${interfaceMode === 'full' ? 'bg-void-cyan' : 'bg-muted-foreground/30'}`} />
@@ -1025,7 +1030,7 @@ function ContextSwitcher({ currentUser, isAdmin, isLocal, isConnected, tenants, 
               <>
                 <div className="mx-2 border-t border-border my-1" />
                 <div className="px-3 pt-2 pb-1">
-                  <span className="text-[10px] tracking-wider text-muted-foreground/60 font-semibold">{tcs('organizations')}</span>
+                  <span className="text-xs tracking-wide text-muted-foreground font-semibold">{tcs('organizations')}</span>
                 </div>
                 <div className="px-1">
                   {/* Default org */}
@@ -1116,22 +1121,25 @@ function ContextSwitcher({ currentUser, isAdmin, isLocal, isConnected, tenants, 
                       <input
                         value={createForm.username}
                         onChange={(e) => setCreateForm(f => ({ ...f, username: e.target.value }))}
+                        aria-label={tcs('usernamePlaceholder')}
                         placeholder={tcs('usernamePlaceholder')}
                         autoFocus
-                        className="w-full h-7 px-2 rounded bg-secondary border border-border text-xs text-foreground placeholder:text-muted-foreground/50 focus:outline-hidden focus:border-primary/50"
+                        className="w-full min-h-9 px-2 rounded bg-secondary text-sm text-foreground placeholder:text-muted-foreground"
                       />
                       <input
                         value={createForm.display_name}
                         onChange={(e) => setCreateForm(f => ({ ...f, display_name: e.target.value }))}
+                        aria-label={tcs('displayNamePlaceholder')}
                         placeholder={tcs('displayNamePlaceholder')}
-                        className="w-full h-7 px-2 rounded bg-secondary border border-border text-xs text-foreground placeholder:text-muted-foreground/50 focus:outline-hidden focus:border-primary/50"
+                        className="w-full min-h-9 px-2 rounded bg-secondary text-sm text-foreground placeholder:text-muted-foreground"
                       />
                       {!isLocal && (
                         <input
                           value={createForm.gateway_port}
                           onChange={(e) => setCreateForm(f => ({ ...f, gateway_port: e.target.value }))}
+                          aria-label={tcs('gatewayPortPlaceholder')}
                           placeholder={tcs('gatewayPortPlaceholder')}
-                          className="w-full h-7 px-2 rounded bg-secondary border border-border text-xs text-foreground placeholder:text-muted-foreground/50 focus:outline-hidden focus:border-primary/50"
+                          className="w-full min-h-9 px-2 rounded bg-secondary text-sm text-foreground placeholder:text-muted-foreground"
                         />
                       )}
                       {/* Tool installation checkboxes */}
@@ -1174,7 +1182,7 @@ function ContextSwitcher({ currentUser, isAdmin, isLocal, isConnected, tenants, 
                         </div>
                       )}
                       {createError && (
-                        <div className="text-[10px] text-red-400 px-0.5">{createError}</div>
+                        <div role="alert" className="text-xs text-foreground px-0.5 wrap-anywhere">{createError}</div>
                       )}
                       <div className="flex gap-1.5">
                         <Button

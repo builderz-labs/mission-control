@@ -173,6 +173,7 @@
     "jumpToSearch": "ページ、タスク、エージェントに移動...",
     "searchPlaceholder": "タスク、エージェント、アクティビティを検索、またはページコマンドを入力...",
     "searching": "検索中...",
+    "searchUnavailable": "レコードを検索できません。",
     "noResults": "結果が見つかりません",
     "typeToSearch": "入力してエンティティを検索、またはページに即座にジャンプ",
     "gatewayConnection": "ゲートウェイ接続",

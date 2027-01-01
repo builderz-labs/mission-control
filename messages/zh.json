@@ -173,6 +173,7 @@
     "jumpToSearch": "跳转到页面、任务、智能体...",
     "searchPlaceholder": "搜索任务、智能体、活动，或输入页面命令...",
     "searching": "搜索中...",
+    "searchUnavailable": "暂时无法搜索记录。",
     "noResults": "未找到结果",
     "typeToSearch": "输入以搜索实体或快速跳转页面",
     "gatewayConnection": "网关连接",

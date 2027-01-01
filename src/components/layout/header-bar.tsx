@@ -1,12 +1,13 @@
 'use client'
 
-import { useState, useRef, useEffect, useCallback } from 'react'
-import { createPortal } from 'react-dom'
+import { useState, useRef, useEffect, useCallback, useLayoutEffect } from 'react'
 import { useTranslations } from 'next-intl'
 import { useMissionControl, type ConnectionStatus } from '@/store'
 import { extractWsHost } from '@/lib/agent-card-helpers'
 import { useWebSocket } from '@/lib/websocket'
 import { useNavigateToPanel, usePrefetchPanel } from '@/lib/navigation'
+import { allowShellShortcut, composing, hasOpenLayer } from '@/components/ui/shell-keyboard'
+import { AgentAvatar } from '@/components/ui/agent-avatar'
 import { Button } from '@/components/ui/button'
 import { ThemeSelector } from '@/components/ui/theme-selector'
 import { LanguageSwitcher } from '@/components/ui/language-switcher'
@@ -42,6 +43,11 @@ const QUICK_NAV_COMMANDS: Array<{ panel: string; titleKey: string; title: string
   { panel: 'skills', titleKey: 'goToSkills', title: 'Go to Skills', aliases: ['skill packs', 'agent skills'] },
 ]
 
+function searchScope() {
+  const { currentUser, activeTenant, activeProject } = useMissionControl.getState()
+  return JSON.stringify([currentUser?.id, currentUser?.workspace_id, currentUser?.tenant_id, activeTenant?.id, activeProject?.id])
+}
+
 export function HeaderBar() {
   const { connection, sessions, unreadNotificationCount, activeTenant, activeProject, dashboardMode } = useMissionControl()
   const { isConnected, reconnect } = useWebSocket()
@@ -49,6 +55,7 @@ export function HeaderBar() {
   const prefetchPanel = usePrefetchPanel()
   const th = useTranslations('header')
 
+  const tc = useTranslations('common')
   const activeSessions = sessions.filter(s => s.active).length
 
   // Search state
@@ -56,17 +63,15 @@ export function HeaderBar() {
   const [searchQuery, setSearchQuery] = useState('')
   const [searchResults, setSearchResults] = useState<SearchResult[]>([])
   const [searchLoading, setSearchLoading] = useState(false)
+  const [searchFailed, setSearchFailed] = useState(false)
+  const openedScope = useRef('')
+  const scope = searchScope()
   const [selectedIndex, setSelectedIndex] = useState(0)
-  const searchRef = useRef<HTMLDivElement>(null)
+  const searchRef = useRef<HTMLDialogElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const resultButtonRefs = useRef<Array<HTMLButtonElement | null>>([])
+  const searchVersion = useRef(0)
   const searchTimeoutRef = useRef<ReturnType<typeof setTimeout>>(undefined)
-  const [isMounted, setIsMounted] = useState(false)
-
-  useEffect(() => {
-    setIsMounted(true)
-  }, [])
-
   const getQuickNavResults = useCallback((q: string): SearchResult[] => {
     const normalized = q.trim().toLowerCase()
     if (!normalized) {
@@ -109,18 +114,37 @@ export function HeaderBar() {
       .slice(0, 8)
   }, [th])
 
+  const invalidateSearch = useCallback(() => {
+    clearTimeout(searchTimeoutRef.current)
+    searchVersion.current++
+  }, [])
+
+  // Never apply an old result to an identically numbered row in another context.
+  useLayoutEffect(() => {
+    if (searchOpen && openedScope.current !== scope) {
+      searchRef.current?.close()
+      setSearchOpen(false)
+    }
+    return invalidateSearch
+  }, [scope, searchOpen, invalidateSearch])
+
   const openCommandPalette = useCallback(() => {
+    if (hasOpenLayer()) return
+    openedScope.current = searchScope()
+    setSearchFailed(false)
+    setSearchQuery('')
+    setSearchLoading(false)
     setSearchOpen(true)
     setSearchResults(getQuickNavResults(''))
     setSelectedIndex(0)
-    setTimeout(() => searchInputRef.current?.focus(), 50)
   }, [getQuickNavResults])
 
   const handleResultClick = useCallback((result: SearchResult) => {
+    if (openedScope.current !== searchScope()) return
     if (result.panel) {
       prefetchPanel(result.panel)
       navigateToPanel(result.panel)
-      setSearchOpen(false)
+      searchRef.current?.close()
       setSearchQuery('')
       setSearchResults([])
       return
@@ -130,8 +154,12 @@ export function HeaderBar() {
       audit: 'audit', message: 'agents', notification: 'notifications',
       webhook: 'webhooks', pipeline: 'agents', alert_rule: 'alerts',
     }
-    navigateToPanel(typeToTab[result.type] || 'overview')
-    setSearchOpen(false)
+    if (result.type === 'task' || result.type === 'agent') {
+      navigateToPanel(typeToTab[result.type], result.id)
+    } else {
+      navigateToPanel(typeToTab[result.type] || 'overview')
+    }
+    searchRef.current?.close()
     setSearchQuery('')
     setSearchResults([])
   }, [navigateToPanel, prefetchPanel])
@@ -139,93 +167,38 @@ export function HeaderBar() {
   // Keyboard shortcut: Cmd/Ctrl+K
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null
-      const isTypingTarget =
-        !!target &&
-        (
-          target instanceof HTMLInputElement ||
-          target instanceof HTMLTextAreaElement ||
-          target.isContentEditable
-        )
-
+      if (e.defaultPrevented || composing(e)) return
       if (searchOpen) {
-        if (e.key === 'Tab') {
-          const focusables = [
-            searchInputRef.current,
-            ...resultButtonRefs.current,
-          ].filter((el): el is HTMLInputElement | HTMLButtonElement => el !== null)
-          if (focusables.length > 0) {
-            e.preventDefault()
-            const activeEl = document.activeElement as (HTMLInputElement | HTMLButtonElement | null)
-            const currentIndex = focusables.findIndex((el) => el === activeEl)
-            const nextIndex = e.shiftKey
-              ? (currentIndex <= 0 ? focusables.length - 1 : currentIndex - 1)
-              : (currentIndex >= focusables.length - 1 ? 0 : currentIndex + 1)
-            focusables[nextIndex]?.focus()
-          }
-          return
-        }
-        if (e.key === 'ArrowDown') {
+        if (e.target !== searchInputRef.current || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return
+        if (e.key === 'Home' || e.key === 'End') {
           e.preventDefault()
-          const next = Math.min(selectedIndex + 1, Math.max(0, searchResults.length - 1))
-          setSelectedIndex(next)
-          resultButtonRefs.current[next]?.focus()
-          return
-        }
-        if (e.key === 'ArrowUp') {
+          setSelectedIndex(e.key === 'Home' ? 0 : Math.max(0, searchResults.length - 1))
+        } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
           e.preventDefault()
-          const next = Math.max(selectedIndex - 1, 0)
-          setSelectedIndex(next)
-          resultButtonRefs.current[next]?.focus()
-          return
-        }
-        if (e.key === 'Home') {
+          const delta = e.key === 'ArrowDown' ? 1 : -1
+          setSelectedIndex(Math.max(0, Math.min(selectedIndex + delta, searchResults.length - 1)))
+        } else if (e.key === 'Enter' && !e.repeat && !searchLoading && searchResults[selectedIndex]) {
           e.preventDefault()
-          setSelectedIndex(0)
-          resultButtonRefs.current[0]?.focus()
-          return
+          handleResultClick(searchResults[selectedIndex])
         }
-        if (e.key === 'End') {
-          e.preventDefault()
-          const last = Math.max(0, searchResults.length - 1)
-          setSelectedIndex(last)
-          resultButtonRefs.current[last]?.focus()
-          return
-        }
-        if (e.key === 'Enter') {
-          const selected = searchResults[selectedIndex]
-          if (selected) {
-            e.preventDefault()
-            handleResultClick(selected)
-            return
-          }
-        }
-      }
-      if (!isTypingTarget && e.key === '/') {
-        e.preventDefault()
-        openCommandPalette()
         return
       }
-      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+      const shortcut = e.metaKey || e.ctrlKey ? e.key === 'k' : e.key === '/'
+      if (shortcut && allowShellShortcut(e)) {
         e.preventDefault()
         openCommandPalette()
       }
-      if (e.key === 'Escape') setSearchOpen(false)
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [handleResultClick, openCommandPalette, searchOpen, searchResults, selectedIndex])
+  }, [handleResultClick, openCommandPalette, searchOpen, searchLoading, searchResults, selectedIndex])
 
-  // Close on outside click
   useEffect(() => {
-    if (!searchOpen) return
-    const handler = (e: MouseEvent) => {
-      if (searchRef.current && !searchRef.current.contains(e.target as Node)) {
-        setSearchOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', handler)
-    return () => document.removeEventListener('mousedown', handler)
+    const dialog = searchRef.current
+    if (!searchOpen || !dialog) return
+    dialog.showModal()
+    searchInputRef.current?.focus()
+    return () => dialog.close()
   }, [searchOpen])
 
   // Prevent background scroll while command palette is open.
@@ -243,9 +216,9 @@ export function HeaderBar() {
     resultButtonRefs.current[selectedIndex]?.scrollIntoView({ block: 'nearest' })
   }, [searchOpen, selectedIndex, searchResults])
 
-  const doSearch = useCallback(async (q: string) => {
+  const doSearch = useCallback(async (q: string, version: number) => {
     const quickResults = getQuickNavResults(q)
-    if (q.length < 2) {
+    if (q.trim().length < 2) {
       setSearchResults(quickResults)
       setSelectedIndex(0)
       return
@@ -253,24 +226,33 @@ export function HeaderBar() {
     setSearchLoading(true)
     try {
       const res = await fetch(`/api/search?q=${encodeURIComponent(q)}&limit=12`)
+      if (!res.ok) throw new Error('Search unavailable')
       const data = await res.json()
-      const entityResults: SearchResult[] = (data.results || []).map((r: SearchResult) => ({ ...r, source: 'entity' }))
+      if (!Array.isArray(data.results)) throw new Error('Missing search results')
+      if (version !== searchVersion.current) return
+      const entityResults: SearchResult[] = data.results.map((r: SearchResult) => ({ ...r, source: 'entity' }))
       const merged = [...quickResults, ...entityResults].slice(0, 16)
       setSearchResults(merged)
       setSelectedIndex(0)
     } catch {
+      if (version !== searchVersion.current) return
+      setSearchFailed(true)
       setSearchResults(quickResults)
       setSelectedIndex(0)
     } finally {
-      setSearchLoading(false)
+      if (version === searchVersion.current) setSearchLoading(false)
     }
   }, [getQuickNavResults])
 
   const handleSearchInput = (value: string) => {
+    setSearchFailed(false)
     setSearchQuery(value)
     setSelectedIndex(0)
     if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current)
-    searchTimeoutRef.current = setTimeout(() => doSearch(value), 250)
+    const version = ++searchVersion.current
+    setSearchLoading(value.trim().length >= 2)
+    if (value.trim().length < 2) void doSearch(value, version)
+    else searchTimeoutRef.current = setTimeout(() => doSearch(value, version), 250)
   }
 
   useEffect(() => {
@@ -282,21 +264,9 @@ export function HeaderBar() {
     task: 'T', agent: 'A', activity: 'E', audit: 'S',
     message: 'M', notification: 'N', webhook: 'W', pipeline: 'P',
   }
-  const typeColors: Record<string, string> = {
-    panel: 'bg-primary/20 text-primary',
-    task: 'bg-blue-500/20 text-blue-400',
-    agent: 'bg-purple-500/20 text-purple-400',
-    activity: 'bg-green-500/20 text-green-400',
-    audit: 'bg-amber-500/20 text-amber-400',
-    message: 'bg-cyan-500/20 text-cyan-400',
-    notification: 'bg-red-500/20 text-red-400',
-    webhook: 'bg-orange-500/20 text-orange-400',
-    pipeline: 'bg-indigo-500/20 text-indigo-400',
-  }
-
   return (
-    <header role="banner" aria-label="Application header" className="relative z-50 h-14 bg-card/80 backdrop-blur-xs border-b border-border px-3 md:px-4 shrink-0">
-      <div className="h-full flex items-center gap-2 md:gap-3">
+    <header role="banner" aria-label="Application header" className="@container relative z-50 bg-card border-b border-border/70 px-2 md:px-4 shrink-0">
+      <div className="min-h-14 flex flex-wrap items-center gap-1 py-1 md:gap-3">
         {/* Left: Page title + context */}
         <div className="flex min-w-0 items-center gap-2.5 shrink-0">
           {activeProject ? (
@@ -306,18 +276,18 @@ export function HeaderBar() {
               onClick={() => navigateToPanel('tasks')}
               onMouseEnter={() => prefetchPanel('tasks')}
               onFocus={() => prefetchPanel('tasks')}
-              className="hidden lg:flex items-center gap-1 text-2xs bg-secondary/50 min-w-0 max-w-[320px]"
+              className="hidden @2xl:flex items-center gap-1 text-2xs bg-secondary/50 min-w-0 max-w-[20cqw]"
               title={`Scoped to project: ${activeProject.name}`}
             >
-              <span className="text-muted-foreground/60 truncate">{activeTenant?.display_name || 'Default'}</span>
+              <span className="text-muted-foreground truncate">{activeTenant?.display_name || 'Default'}</span>
               <span className="text-muted-foreground/40">/</span>
               <span className="font-medium text-foreground truncate">{activeProject.name}</span>
             </Button>
           ) : activeTenant ? (
-            <div className="hidden lg:flex items-center gap-1 px-2 py-1 rounded-md bg-secondary/40 text-2xs">
+            <div className="hidden @2xl:flex items-center gap-1 px-2 py-1 rounded-md bg-secondary/40 text-2xs">
               <span className="text-muted-foreground">{th('workspace')}</span>
               <span className="text-muted-foreground/40">/</span>
-              <span className="font-medium text-foreground truncate max-w-[220px]">{activeTenant.display_name}</span>
+              <span className="font-medium text-foreground truncate max-w-[16cqw]">{activeTenant.display_name}</span>
             </div>
           ) : null}
 
@@ -325,27 +295,27 @@ export function HeaderBar() {
         </div>
 
         {/* Center: wide command search (desktop) */}
-        <div className="hidden md:flex items-center justify-center flex-1 min-w-0 max-w-md lg:max-w-136 xl:max-w-2xl">
+        <div className="hidden @md:flex items-center justify-center flex-1 min-w-0 max-w-md lg:max-w-136 xl:max-w-2xl">
           <Button
-            variant="outline"
+            variant="ghost"
             size="sm"
-            onClick={openCommandPalette}
-            className="h-10 w-full justify-between bg-secondary/35 hover:border-primary/40 hover:bg-secondary/50 px-3"
+            onClick={event => { event.currentTarget.focus(); openCommandPalette() }}
+            className="h-9 w-full justify-between bg-secondary hover:bg-muted px-3"
           >
             <span className="flex items-center gap-2 min-w-0">
               <SearchIcon />
               <span className="truncate text-sm text-muted-foreground">{th('jumpToSearch')}</span>
             </span>
-            <span className="hidden xl:flex items-center gap-1 ml-2 shrink-0">
-              <kbd className="text-2xs px-1.5 py-0.5 rounded bg-muted border border-border font-mono">&#8984;K</kbd>
-              <kbd className="text-2xs px-1.5 py-0.5 rounded bg-muted border border-border font-mono">/</kbd>
+            <span className="hidden @4xl:flex items-center gap-1 ml-2 shrink-0">
+              <kbd className="text-xs font-mono">&#8984;K</kbd>
+              <kbd className="text-xs font-mono">/</kbd>
             </span>
           </Button>
         </div>
 
         {/* Right: status + actions */}
-        <div className="flex items-center justify-end gap-1.5 md:gap-2 min-w-0 shrink-0 ml-auto">
-          <div className="hidden xl:flex items-center gap-3">
+        <div className="flex items-center justify-end gap-0.5 md:gap-2 min-w-0 shrink-0 ml-auto">
+          <div className="hidden @6xl:flex items-center gap-3">
             <Stat label={th('sessions')} value={`${activeSessions}/${sessions.length}`} />
             <NavigationLatencyStat />
             <SseBadge connected={connection.sseConnected ?? false} />
@@ -356,9 +326,9 @@ export function HeaderBar() {
           <Button
             variant="ghost"
             size="icon-sm"
-            onClick={openCommandPalette}
-            className="md:hidden"
-            title="Search"
+            onClick={event => { event.currentTarget.focus(); openCommandPalette() }}
+            className="@md:hidden"
+            title={tc('search')}
           >
             <SearchIcon />
           </Button>
@@ -369,6 +339,7 @@ export function HeaderBar() {
             onClick={() => navigateToPanel('notifications')}
             onMouseEnter={() => prefetchPanel('notifications')}
             onFocus={() => prefetchPanel('notifications')}
+            aria-label={th('goToNotifications')}
             className="relative"
           >
             <BellIcon />
@@ -384,72 +355,85 @@ export function HeaderBar() {
         </div>
       </div>
 
-      {/* Search overlay (portal to body to avoid clipping/stacking context bugs) */}
-      {searchOpen && isMounted && createPortal(
-        <div
+      {searchOpen && (
+        <dialog
           ref={searchRef}
-          className="fixed inset-0 z-9999 isolate"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Command search"
+          onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation() }}
+          onClose={() => {
+            invalidateSearch()
+            setSearchOpen(false)
+          }}
+          onClick={event => {
+            if (event.target === event.currentTarget) searchRef.current?.close()
+          }}
+          className="m-auto w-[calc(100%-2rem)] max-w-176 rounded-lg bg-card text-foreground shadow-xl backdrop:bg-black/40"
+          aria-label={tc('search')}
         >
-          <div className="absolute inset-0 bg-linear-to-b from-black/30 via-black/30 to-black/30" onClick={() => setSearchOpen(false)} />
-          <div className="absolute inset-0 flex items-center justify-center p-4">
-            <div className="command-palette-in w-full max-w-176 max-h-[min(78vh,40rem)] bg-card border border-border rounded-lg shadow-2xl overflow-hidden">
-              <div className="p-2 border-b border-border">
-                <input
-                  ref={searchInputRef}
-                  type="text"
-                  value={searchQuery}
-                  onChange={e => handleSearchInput(e.target.value)}
-                  placeholder={th('searchPlaceholder')}
-                  className="w-full h-9 px-3 rounded-md bg-secondary border-0 text-sm text-foreground placeholder:text-muted-foreground focus:outline-hidden"
-                  autoFocus
-                  role="combobox"
-                  aria-expanded={searchOpen}
-                  aria-controls="mc-command-results"
-                  aria-activedescendant={searchResults[selectedIndex] ? `mc-command-result-${selectedIndex}` : undefined}
-                />
+          <div className="command-palette-in flex max-h-[85dvh] flex-col">
+            <div className="flex items-center gap-1 p-2 border-b border-border">
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchQuery}
+                onChange={e => handleSearchInput(e.target.value)}
+                placeholder={th('searchPlaceholder')}
+                className="min-w-0 flex-1 h-9 px-3 rounded-md bg-secondary border-0 text-sm text-foreground placeholder:text-muted-foreground focus:outline-hidden"
+                aria-label={tc('search')}
+                role="combobox"
+                aria-expanded={searchOpen}
+                aria-controls="mc-command-results"
+                aria-activedescendant={!searchLoading && searchResults[selectedIndex] ? `mc-command-result-${selectedIndex}` : undefined}
+              />
+              <Button variant="ghost" size="icon-sm" aria-label={tc('close')} onClick={() => searchRef.current?.close()}>×</Button>
+            </div>
+            {searchFailed && (
+              <div role="status" className="flex flex-wrap items-center gap-2 p-2 text-sm">
+                {th('searchUnavailable')}
+                <Button variant="ghost" size="sm" onClick={() => {
+                  searchInputRef.current?.focus()
+                  handleSearchInput(searchQuery)
+                }}>{tc('retry')}</Button>
               </div>
-              <div id="mc-command-results" role="listbox" className="bg-card max-h-[calc(min(78vh,40rem)-3.25rem)] overflow-y-auto">
-                {searchLoading ? (
-                  <div className="p-4 text-center text-xs text-muted-foreground">{th('searching')}</div>
-                ) : searchResults.length > 0 ? (
-                  searchResults.map((r, i) => (
-                    <Button
-                      key={`${r.type}-${r.id}-${i}`}
-                      ref={(el) => { resultButtonRefs.current[i] = el }}
-                      variant="ghost"
-                      onClick={() => handleResultClick(r)}
-                      onMouseEnter={() => setSelectedIndex(i)}
-                      id={`mc-command-result-${i}`}
-                      role="option"
-                      aria-selected={i === selectedIndex}
-                      tabIndex={i === selectedIndex ? 0 : -1}
-                      className={`w-full text-left px-3 py-2 h-auto rounded-none justify-start items-start gap-2.5 hover:bg-secondary/80 ${
-                        i === selectedIndex ? 'bg-secondary' : 'bg-card'
-                      }`}
-                    >
-                      <span className={`text-2xs font-medium w-5 h-5 rounded flex items-center justify-center shrink-0 mt-0.5 ${typeColors[r.type] || 'bg-muted text-muted-foreground'}`}>
+            )}
+            <div id="mc-command-results" role="listbox" className="bg-card overflow-y-auto overscroll-contain">
+              {searchLoading ? (
+                <div role="status" className="p-4 text-center text-sm text-muted-foreground">{th('searching')}</div>
+              ) : searchResults.length > 0 ? (
+                searchResults.map((r, i) => (
+                  <Button
+                    key={`${r.type}-${r.id}-${i}`}
+                    ref={(el) => { resultButtonRefs.current[i] = el }}
+                    variant="ghost"
+                    onClick={() => handleResultClick(r)}
+                    onMouseEnter={() => setSelectedIndex(i)}
+                    id={`mc-command-result-${i}`}
+                    role="option"
+                    aria-selected={i === selectedIndex}
+                    tabIndex={-1}
+                    className={`w-full text-left px-3 py-2 h-auto rounded-none justify-start items-start gap-2.5 hover:bg-secondary/80 ${
+                      i === selectedIndex ? 'bg-secondary' : 'bg-card'
+                    }`}
+                  >
+                    {r.type === 'agent' ? <AgentAvatar name={r.title} size="xs" /> : (
+                      <span className="text-2xs font-mono font-semibold w-5 h-5 rounded flex items-center justify-center shrink-0 bg-secondary text-foreground">
                         {typeIcons[r.type] || '?'}
                       </span>
-                      <div className="flex-1 min-w-0">
-                        <div className="text-xs font-medium text-foreground truncate">{r.title}</div>
-                        {r.subtitle && <div className="text-2xs text-muted-foreground truncate">{r.subtitle}</div>}
-                        {r.excerpt && <div className="text-2xs text-muted-foreground/70 truncate mt-0.5">{r.excerpt}</div>}
-                      </div>
-                    </Button>
-                  ))
-                ) : searchQuery.length >= 2 ? (
-                  <div className="p-4 text-center text-xs text-muted-foreground">{th('noResults')}</div>
-                ) : (
-                  <div className="p-4 text-center text-xs text-muted-foreground">{th('typeToSearch')}</div>
-                )}
-              </div>
+                    )}
+                    <div className="flex-1 min-w-0">
+                      <div className="text-sm font-medium text-foreground whitespace-normal wrap-anywhere">{r.title}</div>
+                      {r.subtitle && <div className="text-xs text-muted-foreground whitespace-normal wrap-anywhere">{r.subtitle}</div>}
+                      {r.excerpt && <div className="text-2xs text-muted-foreground truncate mt-0.5">{r.excerpt}</div>}
+                    </div>
+                  </Button>
+                ))
+              ) : searchFailed ? null : searchQuery.trim().length >= 2 ? (
+                <div role="status" className="p-4 text-center text-sm text-muted-foreground">{th('noResults')}</div>
+              ) : (
+                <div role="status" className="p-4 text-center text-sm text-muted-foreground">{th('typeToSearch')}</div>
+              )}
             </div>
           </div>
-        </div>,
-        document.body
+        </dialog>
       )}
     </header>
   )
@@ -470,9 +454,9 @@ function ModeBadge({
 
   if (isLocal) {
     return (
-      <div className="flex items-center gap-1.5 px-2 py-1 rounded-md text-2xs bg-void-cyan/10 border border-void-cyan/25">
-        <span className="w-1.5 h-1.5 rounded-full bg-void-cyan" />
-        <span className="font-medium text-void-cyan">{th('local')}</span>
+      <div className="flex items-center gap-1.5 px-2 py-1 text-xs text-foreground">
+        <span className="w-1.5 h-1.5 rounded-full bg-primary" />
+        <span className="font-semibold text-foreground">{th('local')}</span>
       </div>
     )
   }
@@ -481,24 +465,16 @@ function ModeBadge({
   const isReconnecting = !isConnected && connection.reconnectAttempts > 0
 
   let dotClass: string
-  let borderClass: string
-  let textClass: string
   let statusLabel: string
 
   if (isConnected) {
     dotClass = 'bg-green-500'
-    borderClass = 'border-green-500/25 bg-green-500/10'
-    textClass = 'text-green-400'
     statusLabel = connection.latency != null ? `${connection.latency}ms` : th('connected')
   } else if (isReconnecting) {
     dotClass = 'bg-amber-500 animate-pulse'
-    borderClass = 'border-amber-500/25 bg-amber-500/10'
-    textClass = 'text-amber-400'
     statusLabel = th('retry', { count: connection.reconnectAttempts })
   } else {
     dotClass = 'bg-red-500 animate-pulse'
-    borderClass = 'border-red-500/25 bg-red-500/10'
-    textClass = 'text-red-400'
     statusLabel = th('offline')
   }
 
@@ -507,22 +483,29 @@ function ModeBadge({
   return (
     <div
       className="relative"
+      onFocus={() => setShowTooltip(true)}
+      onBlur={() => setShowTooltip(false)}
+      onKeyDown={event => { if (event.key === 'Escape') setShowTooltip(false) }}
       onMouseEnter={() => setShowTooltip(true)}
       onMouseLeave={() => setShowTooltip(false)}
     >
       <button
-        onClick={!isConnected ? onReconnect : undefined}
-        className={`flex items-center gap-1.5 px-2 py-1 rounded-md text-2xs border ${borderClass} ${
+        aria-describedby={showTooltip ? 'gateway-status' : undefined}
+        onClick={() => {
+          setShowTooltip(true)
+          if (!isConnected) onReconnect()
+        }}
+        className={`flex items-center gap-1.5 px-2 py-1 rounded-md text-xs text-foreground ${
           !isConnected ? 'cursor-pointer hover:brightness-125' : 'cursor-default'
         } transition-all`}
       >
         <span className={`w-1.5 h-1.5 rounded-full ${dotClass}`} />
-        <span className={`font-medium ${textClass}`}>GW</span>
-        <span className={`font-mono ${textClass} opacity-80`}>{statusLabel}</span>
+        <span className="font-semibold">GW</span>
+        <span className="font-mono tabular-nums text-muted-foreground">{statusLabel}</span>
       </button>
 
       {showTooltip && (
-        <div className="absolute top-full left-0 mt-1.5 z-50 w-56 rounded-lg border border-border bg-card/95 backdrop-blur-md p-3 shadow-xl text-xs">
+        <div id="gateway-status" role="tooltip" className="absolute top-full left-0 mt-1.5 z-50 w-56 max-w-[90vw] max-h-[70dvh] overflow-auto rounded-lg border border-border bg-card/95 backdrop-blur-md p-3 shadow-xl text-xs">
           <div className="font-medium text-foreground mb-2">{th('gatewayConnection')}</div>
           <div className="space-y-1.5 text-muted-foreground">
             <div className="flex justify-between">
@@ -561,7 +544,7 @@ function ModeBadge({
             )}
           </div>
           {!isConnected && (
-            <div className="mt-2 pt-2 border-t border-border/40 text-muted-foreground/60 text-[10px]">
+            <div className="mt-2 pt-2 border-t border-border/40 text-muted-foreground text-[10px]">
               {th('clickToReconnect')}
             </div>
           )}

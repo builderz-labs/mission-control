@@ -173,6 +173,7 @@
     "jumpToSearch": "Ir para página, tarefa, agente...",
     "searchPlaceholder": "Pesquisar tarefas, agentes, atividade ou digitar um comando de página...",
     "searching": "Pesquisando...",
+    "searchUnavailable": "A pesquisa de registros está indisponível.",
     "noResults": "Nenhum resultado encontrado",
     "typeToSearch": "Digite para pesquisar entidades ou navegar instantaneamente para páginas",
     "gatewayConnection": "Conexão do Gateway",
