@@ -46,6 +46,8 @@ export function ChatWorkspace({ mode = 'embedded', onClose }: ChatWorkspaceProps
     clearSplitPanes,
   } = useMissionControl()
 
+  const [deliveryNotice, setDeliveryNotice] = useState('')
+  const [hasEarlier, setHasEarlier] = useState(false)
   const pendingIdRef = useRef(-1)
 
   const [showConversations, setShowConversations] = useState(true)
@@ -94,7 +96,7 @@ export function ChatWorkspace({ mode = 'embedded', onClose }: ChatWorkspaceProps
   }, [setAgents])
 
   // Load messages when conversation changes
-  const loadMessages = useCallback(async () => {
+  const loadMessages = useCallback(async (earlier = false) => {
     if (!activeConversation) return
     if (activeConversation.startsWith('session:')) {
       setChatMessages([])
@@ -102,10 +104,18 @@ export function ChatWorkspace({ mode = 'embedded', onClose }: ChatWorkspaceProps
     }
 
     try {
-      const data = await apiFetch<{ messages?: ChatMessage[] }>(
-        `/api/chat/messages?conversation_id=${encodeURIComponent(activeConversation)}&limit=100`
+      const current = useMissionControl.getState().chatMessages.filter(m => m.conversation_id === activeConversation && m.id > 0)
+      const before = earlier && current.length ? '&before=' + current[0].id : ''
+      const data = await apiFetch<{ messages?: ChatMessage[]; total: number }>(
+        `/api/chat/messages?conversation_id=${encodeURIComponent(activeConversation)}&limit=100&latest=1${before}`
       )
-      if (data.messages) setChatMessages(data.messages)
+      if (data.messages && useMissionControl.getState().activeConversation === activeConversation) {
+        const latest = useMissionControl.getState().chatMessages.filter(m => m.conversation_id === activeConversation)
+        const merged = new Map(latest.filter(m => m.id > 0).map(m => [m.id, m]))
+        for (const message of data.messages) merged.set(message.id, message)
+        setChatMessages([...Array.from(merged.values()).sort((a, b) => a.id - b.id), ...latest.filter(m => m.id < 0)])
+        setHasEarlier(merged.size < data.total)
+      }
     } catch (err) {
       // Graceful degradation: apiFetch throws on non-2xx (where the original
       // `if (!res.ok) return` returned silently). Swallow so the polling loader
@@ -115,7 +125,9 @@ export function ChatWorkspace({ mode = 'embedded', onClose }: ChatWorkspaceProps
   }, [activeConversation, setChatMessages])
 
   useEffect(() => {
-    loadMessages()
+    setDeliveryNotice('')
+    setHasEarlier(false)
+    void loadMessages()
   }, [loadMessages])
 
   // Poll for new messages (visibility-aware). Also active for `session:`
@@ -178,7 +190,7 @@ export function ChatWorkspace({ mode = 'embedded', onClose }: ChatWorkspaceProps
     setIsGenerating(true)
 
     try {
-      const data = await apiFetch<{ message?: ChatMessage }>('/api/chat/messages', {
+      const data = await apiFetch<{ message?: ChatMessage; forward?: { delivered: boolean; reason?: string } }>('/api/chat/messages', {
         method: 'POST',
         body: JSON.stringify({
           from: 'human',
@@ -193,6 +205,7 @@ export function ChatWorkspace({ mode = 'embedded', onClose }: ChatWorkspaceProps
 
       if (data.message) {
         replacePendingMessage(tempId, data.message)
+        if (useMissionControl.getState().activeConversation === activeConversation) setDeliveryNotice(data.forward && !data.forward.delivered ? 'Saved but not delivered. Check the gateway session.' : '')
       }
     } catch (err) {
       // apiFetch throws on non-2xx; the original code handled both the
@@ -512,7 +525,9 @@ export function ChatWorkspace({ mode = 'embedded', onClose }: ChatWorkspaceProps
                   />
                 ) : (
                   <>
+                    {hasEarlier && <button className="p-2 text-sm" onClick={() => void loadMessages(true)}>Earlier messages</button>}
                     <MessageList />
+                    {deliveryNotice && <p role="status" className="p-2 text-sm">{deliveryNotice}</p>}
                     <ChatIndicators notifications={notifications} />
                     <ChatInput
                       onSend={handleSend}
@@ -548,6 +563,8 @@ function SessionConversationView({
   onSavePreferences: (payload: { prefKey: string; displayName?: string; colorTag?: string }) => Promise<void>
 }) {
   const isGatewaySession = session.sessionKind === 'gateway'
+  const unavailable = session.sessionKind === 'hermes' ? 'Hermes transcript only. Continue in Hermes.' :
+    isGatewaySession && !session.sessionKey ? 'Transcript only. The gateway session has no bound key.' : null
   const isPtyCapableKind = session.sessionKind === 'claude-code' || session.sessionKind === 'codex-cli'
   const [viewMode, setViewMode] = useState<'terminal' | 'transcript'>('transcript')
   const prevSessionIdRef = useRef(session.sessionId)
@@ -586,7 +603,7 @@ function SessionConversationView({
 
   const handleContinueSession = async () => {
     const prompt = continuePrompt.trim()
-    if (!prompt || continueBusy) return
+    if (unavailable || !prompt || continueBusy) return
 
     setContinueBusy(true)
     setContinueError(null)
@@ -809,6 +826,10 @@ function SessionConversationView({
         </div>
       )}
 
+      {unavailable ? <p className="p-3 text-sm text-muted-foreground">{unavailable}</p> : (<>
+      <p className="px-4 py-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+        Continue {getSessionKindLabel(session.sessionKind)} · {session.displayName || session.agent || session.sessionId} · {session.model || 'Inherited model'} · Same session and effort
+      </p>
       {/* Continue session input — reply is appended to the transcript above
           via onRefreshTranscript(); only show transient errors here so the
           input row stays anchored to the bottom regardless of reply size. */}
@@ -839,6 +860,7 @@ function SessionConversationView({
           </Button>
         </div>
       </div>
+      </>)}
     </div>
   )
 }
