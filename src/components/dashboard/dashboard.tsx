@@ -8,12 +8,15 @@ import { useSmartPoll } from '@/lib/use-smart-poll'
 import { SignalPill, getLocalOsStatus, getProviderHealth, getMcHealth } from './widget-primitives'
 import { OnboardingChecklistWidget } from './widgets/onboarding-checklist-widget'
 import { EmptyStateLaunchpad } from './empty-state-launchpad'
+import { TaskDecisions } from './task-decisions'
 import { WidgetGrid } from './widget-grid'
 import type { DbStats, ClaudeStats, LogLike, DashboardData } from './widget-primitives'
 
 export function Dashboard() {
   const {
     sessions,
+    currentUser,
+    activeProject,
     setSessions,
     connection,
     dashboardMode,
@@ -252,8 +255,15 @@ export function Dashboard() {
     subscriptionPrice,
   }
 
+  const workspace = currentUser?.workspace_id
+  const project = activeProject?.id
+  const identity = JSON.stringify([currentUser?.tenant_id, workspace, currentUser?.id, currentUser?.role, project])
+
   return (
-    <div className="p-5 space-y-4">
+    <div className="min-w-0 p-3 sm:p-5 space-y-4">
+      {currentUser && workspace !== undefined && workspace > 0 && Number.isSafeInteger(workspace) && (!activeProject || (Number.isSafeInteger(project) && activeProject.id > 0))
+        ? <TaskDecisions user={currentUser} key={identity} identity={identity} workspace={workspace} project={project} />
+        : <p role="status">Task scope unavailable.</p>}
       <OnboardingChecklistWidget />
       <EmptyStateLaunchpad
         agentCount={dbStats?.agents.total ?? agents.length}
