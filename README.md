@@ -74,7 +74,7 @@ gateway connectivity, and standalone builds.
 ## Get it installed for you
 
 Self-hosting Mission Control stays free and open source. Builderz offers a fixed-scope
-$750 install sprint if you would rather have us set Mission Control up. The sprint
+$499 install sprint if you would rather have us set Mission Control up. The sprint
 covers a Docker or standalone install on one machine you own, local or a server,
 configuration from the project's published hardening guide, connecting one agent
 runtime or gateway, and a short written handover. This is an install, not a

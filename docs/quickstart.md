@@ -1,12 +1,14 @@
 # Quickstart: Your First Agent in 5 Minutes
 
-Get from zero to a working agent loop with nothing but Mission Control and `curl`. No gateway, no OpenClaw, no extra dependencies.
+Run a sample agent loop with `curl` and `jq`. Registration and queue polling work without a gateway or OpenClaw. Completion requires an Aegis review.
 
 ## Prerequisites
 
 - Mission Control running (`pnpm dev` or Docker)
 - An admin account (visit `/setup` on first run)
-- Your API key (auto-generated on first run, shown in Settings)
+- Bash, `curl` and `jq`
+- A fresh local test instance. Use its default workspace and an operator or admin key for task creation, claiming and updates.
+- An Aegis review process. Scheduled reviews need a shared workspace and a configured gateway or direct provider. Check automatic dispatch and review settings before starting, since model calls can incur charges.
 
 ## Step 1: Start Mission Control
 
@@ -16,11 +18,11 @@ pnpm dev
 
 Open http://localhost:3000 and log in. If this is your first run, visit http://localhost:3000/setup to create your admin account.
 
-Your API key is displayed in **Settings > API Key**. Export it for the commands below:
+Use the full key from your local configuration or key issuance. **Settings > Security > API Key** masks the existing key. The global `API_KEY` grants admin access. Keep it out of agent code.
 
 ```bash
 export MC_URL=http://localhost:3000
-export MC_API_KEY=your-api-key
+read -rsp "API key: " MC_API_KEY && echo
 ```
 
 ## Step 2: Register an Agent
@@ -120,18 +122,51 @@ The task status automatically moved from `assigned` to `in_progress`. The `reaso
 | `at_capacity` | Agent is at max concurrent tasks |
 | `no_tasks_available` | Nothing in the queue for this agent |
 
-## Step 5: Complete the Task
+## Step 5: Submit the result for review
 
-When your agent finishes work, update the task status and add a resolution:
+Check that the queue returned the task you created in Step 3 and that it is `in_progress`. Use its numeric `task.id` below. A direct update to `done` without Aegis approval returns HTTP 403.
+
+Submit the result as `review` with a `resolution`. The prices here are fictional.
 
 ```bash
-curl -s -X PUT "$MC_URL/api/tasks/1" \
+TASK_ID=1  # Replace with the claimed task ID
+curl -fsS -X PUT "$MC_URL/api/tasks/$TASK_ID" \
   -H "Authorization: Bearer $MC_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "status": "done",
-    "resolution": "Found pricing for Acme ($29/49/99), Widget Corp ($19/39/79), and Gadget Inc ($25/50/100). All use 3-tier SaaS model. Summary doc attached."
-  }' | jq
+    "status": "review",
+    "resolution": "Monthly tiers in USD: Acme 29/49/99, Widget Corp 19/39/79, Gadget Inc 25/50/100."
+  }' | jq '.task | {id, status, resolution}'
+```
+
+### Record the review
+
+If the scheduler handles review, wait for Aegis and skip the POST. It records the verdict automatically. Without a verdict, leave the task pending.
+
+Use this POST only to record a genuine, unrecorded Aegis approval for this task and resolution. Quality reviews require an authorized operator or admin in the same workspace. Confined agent keys, including agent-scoped operator keys, cannot submit reviews. For this Bearer example, an authorized admin uses the local instance's global key in a separate Bash session. Set `MC_URL` and `TASK_ID` there to the same values as above.
+
+```bash
+read -rsp "Local admin API key: " MC_REVIEW_KEY && echo
+read -rp "Aegis approval notes: " NOTES
+curl -fsS -X POST "$MC_URL/api/quality-review" \
+  -H "Authorization: Bearer $MC_REVIEW_KEY" \
+  -H "Content-Type: application/json" \
+  -d "$(jq -nc --argjson id "$TASK_ID" --arg notes "$NOTES" \
+    '{taskId: $id, reviewer: "aegis", status: "approved", notes: $notes}')" | jq
+```
+
+The request requires a numeric `taskId` and nonempty `notes`. Approval returns `success: true` and a review `id`, and moves the task to `done` automatically. For an Aegis rejection, record `rejected` with the actual feedback instead. This POST returns rejected tasks to `in_progress`.
+
+### Verify the saved result
+
+Back in the first shell, read both records with at least viewer access. Check that the task is `done` with the original resolution and that the latest Aegis review shows `approved` for this task. If you used the POST, match its review ID and notes too.
+
+```bash
+curl -fsS "$MC_URL/api/tasks/$TASK_ID" \
+  -H "Authorization: Bearer $MC_API_KEY" | jq '.task | {id, status, resolution}'
+
+curl -fsS "$MC_URL/api/quality-review?taskId=$TASK_ID" \
+  -H "Authorization: Bearer $MC_API_KEY" | jq '.reviews[] | {id, task_id, reviewer, status, notes}'
 ```
 
 ## Step 6: Send a Heartbeat
@@ -139,7 +174,8 @@ curl -s -X PUT "$MC_URL/api/tasks/1" \
 Heartbeats tell Mission Control your agent is alive. Without them, agents are marked offline after 10 minutes:
 
 ```bash
-curl -s -X POST "$MC_URL/api/agents/1/heartbeat" \
+AGENT_ID=1  # Replace with the agent ID from Step 2
+curl -s -X POST "$MC_URL/api/agents/$AGENT_ID/heartbeat" \
   -H "Authorization: Bearer $MC_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{}' | jq
