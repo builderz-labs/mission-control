@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useEffect, useCallback } from 'react'
+import type { RuntimeEvidence } from '@/lib/runtime-evidence'
 import { Button } from '@/components/ui/button'
 import { Loader } from '@/components/ui/loader'
 import { RuntimeSetupModal } from '@/components/onboarding/runtime-setup-modal'
@@ -28,6 +29,7 @@ interface RuntimeStatus {
   authRequired: boolean
   authHint: string
   authenticated: boolean
+  evidence?: RuntimeEvidence
   /** Declared per adapter version (#900) — depth of the MC integration, not host state. */
   capabilities?: RuntimeCapabilities
 }
@@ -253,8 +255,8 @@ export function AgentRuntimesSection({ showFeedback }: Props) {
                   </div>
                 ) : (
                   <>
-                    <div className="flex items-center justify-between mb-1">
-                      <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap gap-2 items-center justify-between mb-1">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="text-sm font-medium">{rt.name}</span>
                         {rt.installed || justInstalled ? (
                           <span className="text-2xs px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/20">
@@ -262,18 +264,10 @@ export function AgentRuntimesSection({ showFeedback }: Props) {
                           </span>
                         ) : (
                           <span className="text-2xs px-1.5 py-0.5 rounded-full bg-muted/30 text-muted-foreground border border-border/20">
-                            Not installed
+                            {rt.evidence?.installed === null ? 'Scan disabled' : 'Not detected'}
                           </span>
                         )}
-                        {rt.installed && (
-                          <span className={`text-2xs px-1.5 py-0.5 rounded-full border ${
-                            rt.running
-                              ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
-                              : 'bg-muted/20 text-muted-foreground/60 border-border/20'
-                          }`}>
-                            {rt.running ? 'Running' : 'Stopped'}
-                          </span>
-                        )}
+
                       </div>
 
                       <div className="flex items-center gap-1.5">
@@ -329,10 +323,18 @@ export function AgentRuntimesSection({ showFeedback }: Props) {
                       </div>
                     )}
 
-                    {rt.installed && rt.authRequired && (
-                      <p className={`text-2xs mt-1 ${rt.authenticated ? 'text-emerald-400/70' : 'text-amber-400'}`}>
-                        {rt.authenticated ? 'Authenticated' : rt.authHint}
-                      </p>
+                    {rt.evidence && (
+                      <div className="mt-3 space-y-2 text-xs">
+                        <dl className="flex flex-wrap gap-x-4 gap-y-2">
+                          {(['configured', 'installed', 'authenticated', 'reachable', 'ready'] as const).map(key => (
+                            <div key={key}>
+                              <dt className="capitalize text-muted-foreground">{key}</dt>
+                              <dd>{rt.evidence?.[key] == null ? 'Unknown' : rt.evidence[key] ? 'Yes' : 'No'}</dd>
+                            </div>
+                          ))}
+                        </dl>
+                        <p className="text-muted-foreground">{rt.evidence.reason}</p>
+                      </div>
                     )}
 
                     {(rt.installed || justInstalled) && (

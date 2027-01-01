@@ -259,8 +259,11 @@ describe('direct session API coverage', () => {
     const dispatch = readFileSync(join(process.cwd(), 'src/lib/task-dispatch.ts'), 'utf8')
     const scheduler = readFileSync(join(process.cwd(), 'src/app/api/scheduler/route.ts'), 'utf8')
 
-    expect(dispatch.match(/JOIN workspaces w ON w\.id = t\.workspace_id/g)).toHaveLength(3)
-    expect(dispatch.match(/AND w\.isolation = 'shared'/g)).toHaveLength(3)
+    // Reconciliation, review, queue selection and per-task refresh.
+    expect(dispatch.match(/JOIN workspaces w ON w\.id = t\.workspace_id/g)).toHaveLength(4)
+    // The atomic claim also checks the agent's workspace after resolution.
+    expect(dispatch).toContain("WHERE a.workspace_id = tasks.workspace_id AND w.isolation = 'shared'")
+    expect(dispatch.match(/AND w\.isolation = 'shared'/g)).toHaveLength(5)
     expect(scheduler.match(/'host_administration'/g)).toHaveLength(2)
   })
 

@@ -5,6 +5,7 @@
  * Used by both the /api/agents/sync endpoint and the startup scheduler.
  */
 
+import { preserveDispatchSettings } from './dispatch-route'
 import { config } from './config'
 import { getDatabase, db_helpers, logAuditEvent } from './db'
 import { eventBus } from './event-bus'
@@ -271,8 +272,8 @@ export async function syncAgentsFromConfig(actor: string = 'system', requestedWo
   db.transaction(() => {
     for (const agent of agents) {
       const mapped = mapAgentToMC(agent)
-      const configJson = JSON.stringify(mapped.config)
       const existing = findByName.get(mapped.name, workspaceId) as any
+      const configJson = preserveDispatchSettings(JSON.stringify(mapped.config), existing?.config)
 
       if (existing) {
         // Check if config or soul_content actually changed
@@ -347,7 +348,7 @@ export async function previewSyncDiff(requestedWorkspaceId?: number): Promise<Sy
     if (!existing) {
       newAgents.push(mapped.name)
     } else {
-      const configJson = JSON.stringify(mapped.config)
+      const configJson = preserveDispatchSettings(JSON.stringify(mapped.config), existing.config)
       if (existing.config !== configJson || existing.role !== mapped.role) {
         updatedAgents.push(mapped.name)
       }

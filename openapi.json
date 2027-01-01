@@ -1177,6 +1177,30 @@
         }
       }
     },
+    "/api/agents/{id}/dispatch-preview": {
+      "post": {
+        "summary": "Preview a shared workspace agent's assigned task route without dispatch",
+        "tags": ["Agents"],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "taskId": { "type": "integer", "minimum": 1 },
+            "primary": { "type": "string", "maxLength": 200 },
+            "dispatchModel": { "type": "string", "maxLength": 200 },
+            "dispatchRuntime": { "type": "string", "enum": ["auto", "openclaw", "direct", "codex"] },
+            "dispatchEffort": { "type": "string", "enum": ["", "low", "medium", "high"] }
+          }
+        } } } },
+        "responses": {
+          "200": { "description": "Resolved route or blocked reason" },
+          "400": { "description": "Invalid draft" },
+          "403": { "description": "Operator access in a shared workspace required" },
+          "404": { "description": "Agent or assigned task unavailable" },
+          "422": { "description": "Invalid agent configuration" }
+        }
+      }
+    },
     "/api/agents/{id}/heartbeat": {
       "get": {
         "tags": [
