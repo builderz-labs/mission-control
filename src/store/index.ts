@@ -1,5 +1,6 @@
 'use client'
 
+import type { ExecDecision } from '@/lib/exec-approval-decision'
 import { create } from 'zustand'
 import { subscribeWithSelector } from 'zustand/middleware'
 import { apiFetch } from '@/lib/api-client'
@@ -373,7 +374,13 @@ export interface ExecApprovalRequest {
   risk: 'low' | 'medium' | 'high' | 'critical'
   createdAt: number
   expiresAt?: number
-  status: 'pending' | 'approved' | 'denied' | 'expired'
+  source: number
+  gatewayGeneration: number
+  gatewayCreatedAt?: boolean
+  attempt?: { decision: ExecDecision; rpc: string; deadline: number }
+  receipt?: { decision: ExecDecision; actor?: string; time?: number }
+  dismissed?: boolean
+  status: 'pending' | 'approved' | 'denied' | 'expired' | 'unknown' | 'conflict' | 'stale' | 'unavailable'
 }
 
 interface MissionControlStore {
@@ -572,6 +579,8 @@ interface MissionControlStore {
   setShowOnboarding: (show: boolean) => void
 
   // Exec Approvals
+  approvalReconnectRequired: boolean
+  approvalScope: number
   execApprovals: ExecApprovalRequest[]
   setExecApprovals: (approvals: ExecApprovalRequest[]) => void
   addExecApproval: (approval: ExecApprovalRequest) => void
@@ -821,7 +830,11 @@ export const useMissionControl = create<MissionControlStore>()(
 
     // Auth
     currentUser: null,
-    setCurrentUser: (user) => set({ currentUser: user }),
+    setCurrentUser: (user) => set(({ currentUser, approvalScope }) => {
+      const changed = currentUser && (currentUser.id !== user?.id || currentUser.workspace_id !== user?.workspace_id ||
+        currentUser.tenant_id !== user?.tenant_id)
+      return changed ? { currentUser: user, approvalScope: approvalScope + 1, approvalReconnectRequired: true, execApprovals: [] } : { currentUser: user }
+    }),
 
     // Tenant / Organization context
     activeTenant: (() => {
@@ -841,7 +854,9 @@ export const useMissionControl = create<MissionControlStore>()(
           localStorage.removeItem('mc-active-tenant')
         }
       } catch {}
-      set({ activeTenant: tenant })
+      set(({ activeTenant, approvalScope }) => activeTenant?.id === tenant?.id
+        ? { activeTenant: tenant }
+        : { activeTenant: tenant, approvalScope: approvalScope + 1, approvalReconnectRequired: true, execApprovals: [] })
     },
     setTenants: (tenants) => set({ tenants }),
     fetchTenants: async () => {
@@ -897,11 +912,34 @@ export const useMissionControl = create<MissionControlStore>()(
     setShowProjectManagerModal: (show) => set({ showProjectManagerModal: show }),
 
     // Exec Approvals
+    approvalReconnectRequired: false,
+    approvalScope: 0,
     execApprovals: [],
     setExecApprovals: (approvals) => set({ execApprovals: approvals }),
     addExecApproval: (approval) =>
       set((state) => {
-        if (state.execApprovals.some(a => a.id === approval.id)) return state
+        const previous = state.execApprovals.find(a => a.id === approval.id)
+        if (previous) {
+          const replay = previous.source !== approval.source &&
+            (previous.status === 'unknown' || (previous.status === 'stale' && !previous.attempt))
+          if (!replay && previous.status !== 'pending') return state
+          const sameRequest =
+            previous.gatewayGeneration === approval.gatewayGeneration &&
+            previous.gatewayCreatedAt === approval.gatewayCreatedAt &&
+            previous.sessionId === approval.sessionId && previous.agentName === approval.agentName &&
+            previous.toolName === approval.toolName && previous.command === approval.command &&
+            previous.host === approval.host && previous.cwd === approval.cwd &&
+            previous.resolvedPath === approval.resolvedPath && previous.expiresAt === approval.expiresAt &&
+            previous.risk === approval.risk && (!previous.gatewayCreatedAt || previous.createdAt === approval.createdAt) &&
+            JSON.stringify(previous.toolArgs) === JSON.stringify(approval.toolArgs)
+          if (sameRequest && replay) {
+            // Rebind an uncertain write for receipts only. A replay never authorizes another send.
+            const next = previous.status === 'unknown' ? { ...previous, source: approval.source } : approval
+            return { execApprovals: state.execApprovals.map(a => a === previous ? next : a) }
+          }
+          if (sameRequest && previous.source === approval.source) return state
+          return { execApprovals: state.execApprovals.map(a => a === previous ? { ...a, status: 'conflict' as const } : a) }
+        }
         return { execApprovals: [approval, ...state.execApprovals].slice(0, 200) }
       }),
     updateExecApproval: (id, updates) =>

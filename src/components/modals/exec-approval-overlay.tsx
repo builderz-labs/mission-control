@@ -1,10 +1,10 @@
 'use client'
 
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { useMissionControl, type ExecApprovalRequest } from '@/store'
-import { useWebSocket } from '@/lib/websocket'
-import { apiFetch, ApiError } from '@/lib/api-client'
+import { ExecApprovalActions, useApprovalClock } from '@/components/exec-approval-actions'
+import { useFocusTrap } from '@/lib/use-focus-trap'
 
 const RISK_BORDER: Record<ExecApprovalRequest['risk'], string> = {
   low: 'border-l-green-500',
@@ -14,10 +14,10 @@ const RISK_BORDER: Record<ExecApprovalRequest['risk'], string> = {
 }
 
 const RISK_BADGE: Record<ExecApprovalRequest['risk'], string> = {
-  low: 'bg-green-500/20 text-green-400',
-  medium: 'bg-yellow-500/20 text-yellow-400',
-  high: 'bg-orange-500/20 text-orange-400',
-  critical: 'bg-red-500/20 text-red-400',
+  low: 'bg-success/20 text-foreground',
+  medium: 'bg-warning/15 text-foreground',
+  high: 'bg-warning/30 text-foreground',
+  critical: 'bg-destructive/20 text-foreground',
 }
 
 function formatRemaining(ms: number): string {
@@ -33,117 +33,66 @@ function formatRemaining(ms: number): string {
 function MetaRow({ label, value }: { label: string; value?: string | null }) {
   if (!value) return null
   return (
-    <div className="flex justify-between text-xs py-0.5">
+    <div className="flex flex-wrap gap-x-2 justify-between text-xs py-0.5">
       <span className="text-muted-foreground">{label}</span>
-      <span className="font-mono text-foreground truncate ml-4 max-w-[300px]">{value}</span>
+      <span className="font-mono text-foreground">{value}</span>
     </div>
   )
 }
 
 export function ExecApprovalOverlay() {
-  const { execApprovals, updateExecApproval } = useMissionControl()
-  const { sendMessage } = useWebSocket()
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [, setTick] = useState(0)
+  const approvals = useApprovalClock()
+  const [selected, setSelected] = useState<string>()
+  const pending = approvals.filter(a => a.status === 'pending' && !a.dismissed)
+  const active = approvals.find(a => a.id === selected && !a.dismissed) ?? pending[0]
+  useEffect(() => setSelected(active?.id), [active?.id])
+  if (!active) return null
+  return <ApprovalDialog key={active.id} active={active} count={pending.length} />
+}
 
-  const pending = execApprovals.filter(a => a.status === 'pending')
-  const active = pending[0]
-  const activeId = active?.id
-
-  // Tick every second to update expiry countdown
+function ApprovalDialog({ active, count }: { active: ExecApprovalRequest; count: number }) {
+  const close = () => useMissionControl.getState().updateExecApproval(active.id, { dismissed: true })
+  const ref = useFocusTrap(close)
   useEffect(() => {
-    if (!activeId) return
+    if (active.attempt || active.status !== 'pending') ref.current?.querySelector<HTMLElement>('[role="status"]')?.focus()
+  }, [active.attempt, active.status, ref])
+  const [, setTick] = useState(0)
+  useEffect(() => {
+    if (!active.expiresAt || active.status !== 'pending') return
     const interval = setInterval(() => setTick(t => t + 1), 1000)
     return () => clearInterval(interval)
-  }, [activeId])
+  }, [active.expiresAt, active.status])
 
-  // Auto-expire client-side
-  useEffect(() => {
-    if (!active?.expiresAt) return
-    if (active.expiresAt < Date.now()) {
-      updateExecApproval(active.id, { status: 'expired' })
-    }
-  }, [active, updateExecApproval])
-
-  const handleDecision = useCallback(async (decision: 'allow-once' | 'allow-always' | 'deny') => {
-    if (!active || busy) return
-    setBusy(true)
-    setError(null)
-
-    // Try WebSocket RPC first
-    const sent = sendMessage({
-      type: 'req',
-      method: 'exec.approval.resolve',
-      id: `ea-${Date.now()}`,
-      params: { id: active.id, decision },
-    })
-
-    if (!sent) {
-      // Fallback to HTTP
-      try {
-        const action = decision === 'deny' ? 'deny' : decision === 'allow-always' ? 'always_allow' : 'approve'
-        const res = await apiFetch<Response>('/api/exec-approvals', {
-          method: 'POST',
-          body: JSON.stringify({ id: active.id, action }),
-          raw: true,
-        })
-        if (!res.ok) {
-          const data = await res.json().catch(() => ({}))
-          setError(data.error || 'Failed to send decision')
-          setBusy(false)
-          return
-        }
-      } catch (requestError) {
-        if (requestError instanceof ApiError && requestError.code !== 'NETWORK_ERROR') {
-          const payload = requestError.payload
-          const detail = payload && typeof payload === 'object' && 'error' in payload
-            && typeof payload.error === 'string' ? payload.error : null
-          setError(detail || requestError.message || 'Failed to send decision')
-        } else {
-          setError('Failed to reach gateway')
-        }
-        setBusy(false)
-        return
-      }
-    }
-
-    // Optimistic update
-    const newStatus = decision === 'deny' ? 'denied' : 'approved'
-    updateExecApproval(active.id, { status: newStatus as ExecApprovalRequest['status'] })
-    setBusy(false)
-  }, [active, busy, sendMessage, updateExecApproval])
-
-  if (!active) return null
-
-  const remainingMs = active.expiresAt ? active.expiresAt - Date.now() : null
+  const remainingMs = active.status === 'pending' && active.expiresAt ? active.expiresAt - Date.now() : null
   const remainingText = remainingMs !== null
     ? (remainingMs > 0 ? `expires in ${formatRemaining(remainingMs)}` : 'expired')
     : null
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex flex-wrap items-center justify-center bg-black/60 backdrop-blur-xs"
+      ref={ref}
       role="dialog"
-      aria-live="polite"
-      aria-label="Execution approval required"
+      aria-modal="true"
+      aria-label="Execution approval"
     >
-      <div className={`w-[min(540px,95vw)] bg-card border border-border rounded-lg p-5 shadow-2xl border-l-4 ${RISK_BORDER[active.risk]}`}>
+      <div className={`w-[min(540px,95vw)] max-h-[95dvh] overflow-auto [overflow-wrap:anywhere] bg-card border border-border rounded-lg p-5 shadow-2xl border-l-4 ${RISK_BORDER[active.risk]}`}>
+        <Button size="sm" variant="outline" className="mb-2 min-h-11 h-auto max-w-full whitespace-normal text-foreground" onClick={close}>Close</Button>
         {/* Header */}
-        <div className="flex items-center justify-between mb-3">
+        <div className="flex flex-wrap items-center justify-between mb-3">
           <div>
-            <div className="text-sm font-semibold text-foreground">Exec approval needed</div>
+            <div className="text-sm font-semibold text-foreground">Execution approval</div>
             {remainingText && (
               <div className="text-xs text-muted-foreground mt-0.5">{remainingText}</div>
             )}
           </div>
-          <div className="flex items-center gap-2">
-            <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${RISK_BADGE[active.risk]}`}>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className={`inline-flex flex-wrap items-center rounded-full px-2 py-0.5 text-xs font-medium ${RISK_BADGE[active.risk]}`}>
               {active.risk}
             </span>
-            {pending.length > 1 && (
+            {count > 1 && (
               <span className="text-xs font-medium text-muted-foreground bg-secondary rounded-full px-2 py-0.5">
-                {pending.length} pending
+                {count} pending
               </span>
             )}
           </div>
@@ -151,14 +100,14 @@ export function ExecApprovalOverlay() {
 
         {/* Command */}
         {active.command && (
-          <pre className="bg-secondary rounded p-3 text-xs font-mono overflow-auto max-h-24 text-foreground mb-3 border border-border">
+          <pre className="bg-secondary rounded p-3 text-xs font-mono whitespace-pre-wrap overflow-auto max-h-24 text-foreground mb-3 border border-border">
             <code>$ {active.command}</code>
           </pre>
         )}
 
         {/* Tool args (if no command) */}
         {!active.command && active.toolArgs && Object.keys(active.toolArgs).length > 0 && (
-          <pre className="bg-secondary rounded p-3 text-xs font-mono overflow-auto max-h-32 text-foreground mb-3">
+          <pre className="bg-secondary rounded p-3 text-xs font-mono whitespace-pre-wrap overflow-auto max-h-32 text-foreground mb-3">
             {JSON.stringify(active.toolArgs, null, 2)}
           </pre>
         )}
@@ -173,38 +122,7 @@ export function ExecApprovalOverlay() {
           <MetaRow label="Resolved" value={active.resolvedPath} />
         </div>
 
-        {/* Error */}
-        {error && (
-          <div className="text-xs text-red-400 mb-3">{error}</div>
-        )}
-
-        {/* Actions */}
-        <div className="flex items-center gap-2">
-          <Button
-            size="sm"
-            className="bg-green-600 hover:bg-green-700 text-white"
-            disabled={busy}
-            onClick={() => handleDecision('allow-once')}
-          >
-            {busy ? 'Sending...' : 'Allow once'}
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={busy}
-            onClick={() => handleDecision('allow-always')}
-          >
-            Always allow
-          </Button>
-          <Button
-            size="sm"
-            className="bg-red-600 hover:bg-red-700 text-white"
-            disabled={busy}
-            onClick={() => handleDecision('deny')}
-          >
-            Deny
-          </Button>
-        </div>
+        <ExecApprovalActions approval={active} />
       </div>
     </div>
   )
