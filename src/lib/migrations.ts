@@ -1572,6 +1572,22 @@ const migrations: Migration[] = [
     }
   },
   { id: '058_chat_threads', up: installThreads },
+  {
+    id: '060_chat_send_receipts',
+    up: (db) => {
+      // Early 058 databases recorded the same migration ID before these additions.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS chat_send_ids (
+          workspace INTEGER NOT NULL, actor INTEGER NOT NULL, nonce TEXT NOT NULL,
+          conversation TEXT NOT NULL, message INTEGER NOT NULL, PRIMARY KEY(workspace,actor,nonce)
+        )
+      `)
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('chat_turns') WHERE name = 'decided_at'").get()) {
+        // Historical decision times are unknown. Do not infer them from creation time.
+        db.exec('ALTER TABLE chat_turns ADD COLUMN decided_at INTEGER')
+      }
+    },
+  },
 ]
 
 export function runMigrations(db: Database.Database) {

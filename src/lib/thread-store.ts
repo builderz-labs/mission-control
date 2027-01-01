@@ -201,7 +201,11 @@ export function decide(db: DB, user: User, thread: number, id: number, action: '
   check(
     db
       .prepare(
-        "UPDATE chat_turns SET state=?,lease=unixepoch()+120,decided_by=coalesce(decided_by,?),decided_at=coalesce(decided_at,unixepoch()) WHERE id=? AND thread=? AND state=? AND (state<>'approval' OR created+86400>unixepoch())",
+        // Retrying a pre-060 decision must preserve its unknown decision time.
+        `UPDATE chat_turns SET state=?,lease=unixepoch()+120,
+           decided_by=coalesce(decided_by,?),
+           decided_at=CASE WHEN decided_by IS NULL THEN unixepoch() ELSE decided_at END
+         WHERE id=? AND thread=? AND state=? AND (state<>'approval' OR created+86400>unixepoch())`,
       )
       .run(next, user.id, id, thread, previous).changes,
     'Decision already recorded or retry unsafe',
