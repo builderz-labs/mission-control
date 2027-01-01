@@ -36,6 +36,16 @@ describe('GET /api/tasks/queue capacity', () => {
       tags TEXT, metadata TEXT)`)
   })
 
+  it('skips owner holds and retires the previous run on a fresh claim', async () => {
+    addTask('held', 'awaiting_owner', 'scout')
+    db.exec(`UPDATE tasks SET metadata = '{"dispatch_claim":"old","async_state":"pending","dispatch_run_id":"old","target_session":"keep"}'`)
+    expect((await poll('scout')).task).toBeNull()
+    db.exec("UPDATE tasks SET status = 'assigned'")
+    expect((await poll('scout')).task?.title).toBe('held')
+    const row = db.prepare('SELECT metadata FROM tasks').get() as { metadata: string }
+    expect(JSON.parse(row.metadata)).toEqual({ target_session: 'keep' })
+  })
+
   it('default capacity keeps returning the current task', async () => {
     addTask('current', 'in_progress', 'scout')
     addTask('next', 'inbox', null)

@@ -80,8 +80,20 @@ export const createTaskSchema = z.object({
   metadata: taskFields.metadata.default({} as Record<string, unknown>),
 })
 
+const taskDecisionSchema = z.object({
+  id: z.string().uuid(),
+  status: taskFields.status,
+  updated_at: z.number().int(),
+  assigned_to: z.string().nullable(),
+  claim: z.string().nullable(),
+  revision: z.string().nullable().optional(),
+})
+export type TaskDecision = z.infer<typeof taskDecisionSchema>
+
 // Every field optional, NO defaults — see comment above on `taskFields`.
 export const updateTaskSchema = z.object({
+  retry: z.literal(true).optional(),
+  decision: taskDecisionSchema.optional(),
   title: taskFields.title.optional(),
   description: taskFields.description.optional(),
   status: taskFields.status.optional(),
@@ -269,6 +281,7 @@ export const gatewayControlSchema = z.object({
 })
 
 export const qualityReviewSchema = z.object({
+  decision: taskDecisionSchema.optional(),
   taskId: z.number(),
   reviewer: z.string().default('aegis'),
   status: z.enum(['approved', 'rejected']),

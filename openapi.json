@@ -5661,11 +5661,14 @@
               "schema": {
                 "type": "object",
                 "required": [
-                  "task_id",
+                  "taskId",
+                  "notes",
                   "status"
                 ],
                 "properties": {
-                  "task_id": {
+                  "decision": { "$ref": "#/components/schemas/TaskDecision" },
+                  "reviewer": { "type": "string", "default": "aegis" },
+                  "taskId": {
                     "type": "integer"
                   },
                   "status": {
@@ -5685,7 +5688,10 @@
         },
         "responses": {
           "200": {
-            "description": "Review submitted"
+            "description": "Review submitted or replayed. A new decision returns a receipt with actor, decided_at and review_id."
+          },
+          "409": {
+            "description": "The task changed, is on hold, or the decision ID conflicts"
           }
         }
       }
@@ -7851,6 +7857,12 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "decision": { "$ref": "#/components/schemas/TaskDecision" },
+                  "retry": {
+                    "type": "boolean",
+                    "enum": [true],
+                    "description": "Send alone or with a decision snapshot to requeue a failed task with an assignee, reset attempts and clear its error."
+                  },
                   "title": {
                     "type": "string"
                   },
@@ -7910,6 +7922,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "The task is no longer eligible for retry"
           },
           "429": {
             "$ref": "#/components/responses/RateLimited"
@@ -11931,6 +11946,19 @@
               }
             }
           }
+        }
+      },
+      "TaskDecision": {
+        "type": "object",
+        "description": "Optional snapshot for retries and reviews. Reuse the same UUID and body to recover an uncertain result. Copy claim and revision from metadata.dispatch_claim and metadata.decision_revision, using null when absent.",
+        "required": ["id", "status", "updated_at", "assigned_to", "claim"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "status": { "type": "string" },
+          "updated_at": { "type": "integer" },
+          "assigned_to": { "type": ["string", "null"] },
+          "claim": { "type": ["string", "null"] },
+          "revision": { "type": ["string", "null"] }
         }
       },
       "Task": {

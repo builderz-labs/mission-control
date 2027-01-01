@@ -12,7 +12,7 @@ const DISPATCH_KEYS = [
   'dispatchMaxBudgetUsd', 'dispatch_max_budget_usd',
   'dispatchCwd', 'dispatch_cwd',
   'target_session', 'dispatch_session_id',
-  'async_state', 'dispatch_run_id', 'dispatchRunId', 'runId',
+  'decision_revision', 'dispatch_claim', 'async_state', 'dispatch_run_id', 'dispatchRunId', 'runId',
 ] as const
 
 type Metadata = Record<string, unknown>
@@ -72,8 +72,11 @@ export function denyDispatchTaskReassignment(
  * confined agent, so leaving one out cannot lift an operator's restriction.
  */
 export function keepDispatchMetadata(user: User, next: Metadata, stored: unknown): Metadata {
-  if (!isConfinedAgent(user)) return next
   const current = parseMetadata(stored)
+  // Replacing ordinary metadata must not orphan an active scheduler claim.
+  if (!isConfinedAgent(user)) {
+    return { ...next, dispatch_claim: current.dispatch_claim, decision_revision: current.decision_revision }
+  }
   const kept = DISPATCH_KEYS.filter((name) => current[name] !== undefined).map((name) => [name, current[name]])
   return { ...next, ...Object.fromEntries(kept) }
 }
