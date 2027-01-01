@@ -22,6 +22,8 @@ interface GatewayFrame {
 }
 
 interface CallGatewayOptions {
+  threadGateway?: { port: number; token: string }
+  observe?: (event: string, payload: unknown) => boolean
   expectFinal?: boolean
 }
 
@@ -87,10 +89,10 @@ export async function callOpenClawGateway<T = unknown>(
 ): Promise<T> {
   const boundedTimeoutMs = Math.max(1000, Math.floor(timeoutMs))
   const url = buildGatewayWebSocketUrl({
-    host: config.gatewayHost,
-    port: config.gatewayPort,
+    host: options.threadGateway ? '127.0.0.1' : config.gatewayHost,
+    port: options.threadGateway?.port ?? config.gatewayPort,
   })
-  const token = getDetectedGatewayToken()
+  const token = options.threadGateway?.token ?? getDetectedGatewayToken()
 
   return new Promise<T>((resolve, reject) => {
     let settled = false
@@ -195,11 +197,19 @@ export async function callOpenClawGateway<T = unknown>(
         return
       }
 
+      if (connected && options.observe && frame.type === 'event' && frame.event) {
+        try {
+          if (options.observe(frame.event, frame.payload)) finish(() => resolve(null as T))
+        } catch { fail('Gateway observer failed') }
+        return
+      }
+
       if (frame.type === 'res' && frame.id === connectId) {
         if (!frame.ok) {
           fail(`Gateway connect failed: ${formatGatewayError(frame.error)}`, frame.error)
           return
         }
+        if (connected) return
         connected = true
         sendRequest()
         return
@@ -211,6 +221,11 @@ export async function callOpenClawGateway<T = unknown>(
           return
         }
         const payload = frame.result ?? frame.payload ?? null
+        if (options.observe) {
+          try {
+            if (!options.observe('response', payload)) return
+          } catch { fail('Gateway observer failed'); return }
+        }
         if (options.expectFinal && String(payload?.status || '').toLowerCase() === 'accepted') {
           return
         }

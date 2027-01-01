@@ -80,6 +80,8 @@ export function getAllGatewaySessions(activeWithinMs = 60 * 60 * 1000, force = f
         const data = JSON.parse(fileContent)
 
         for (const [key, entry] of Object.entries(data)) {
+          // Thread sessions are read only through the membership-scoped inbox.
+          if (key.toLowerCase().includes(':mc-thread:')) continue
           const s = entry as Record<string, any>
           const updatedAt = s.updatedAt || 0
           sessions.push({

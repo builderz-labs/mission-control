@@ -5,6 +5,7 @@ import { useMissionControl, type Conversation, type ChatAttachment, type Agent, 
 import { apiFetch, ApiError } from '@/lib/api-client'
 import { useSmartPoll } from '@/lib/use-smart-poll'
 import { createClientLogger } from '@/lib/client-logger'
+import { DraftBook, useDraft } from './chat-drafts'
 import { ConversationList } from './conversation-list'
 import { MessageList } from './message-list'
 import { ChatInput } from './chat-input'
@@ -23,22 +24,28 @@ declare global {
 }
 
 interface ChatWorkspaceProps {
+  book?: DraftBook
   mode?: 'overlay' | 'embedded'
   onClose?: () => void
 }
 
-export function ChatWorkspace({ mode = 'embedded', onClose }: ChatWorkspaceProps) {
+export function ChatWorkspace(props: ChatWorkspaceProps) {
+  const { currentUser: user } = useMissionControl()
+  if (!user) return null
+  return <ScopedWorkspace key={JSON.stringify([user.tenant_id, user.workspace_id, user.id])} {...props} />
+}
+
+function ScopedWorkspace({ book: provided, mode = 'embedded', onClose }: ChatWorkspaceProps) {
+  const [local] = useState(() => new DraftBook())
+  const book = provided ?? local
   const {
     activeConversation,
+    connection,
     setActiveConversation,
     setChatMessages,
     setConversations,
     addChatMessage,
-    replacePendingMessage,
-    updatePendingMessage,
-    agents,
     conversations,
-    setAgents,
     notifications,
     splitPanes,
     addSplitPane,
@@ -46,12 +53,39 @@ export function ChatWorkspace({ mode = 'embedded', onClose }: ChatWorkspaceProps
     clearSplitPanes,
   } = useMissionControl()
 
-  const pendingIdRef = useRef(-1)
+  const [agents, setAgents] = useState<Agent[]>([])
+  const [deliveryNotice, setDeliveryNotice] = useState('')
+  const [hasEarlier, setHasEarlier] = useState(false)
+  const draftKey = 'legacy:' + activeConversation
+  const { nonce, text } = useDraft(book, draftKey)
+  const generation = useRef(0)
+  const inflight = useRef(new Set<string>())
+  const [forwardTo, setForwardTo] = useState('')
+  const target =
+    text.trim().match(/^@(\w+)\s/)?.[1] ??
+    (activeConversation?.startsWith('agent_') ? activeConversation.slice(6) : '')
+  const binding = agents.find((a) => a.name === target)?.session_key
+  const destination = binding ? JSON.stringify([activeConversation, target, binding]) : ''
+  const changedRoute = !!forwardTo && destination !== forwardTo
+  useEffect(() => setForwardTo(''), [activeConversation, target])
+  const [sync, setSync] = useState('')
+  const [loaded, setLoaded] = useState<string | null>(null)
+  useEffect(() => {
+    const version = ++generation.current
+    setChatMessages([])
+    setLoaded(null)
+    setSync('')
+    setIsGenerating(false)
+    return () => {
+      generation.current = version + 1
+    }
+  }, [activeConversation, setChatMessages])
 
   const [showConversations, setShowConversations] = useState(true)
   const [isMobile, setIsMobile] = useState(false)
   const [focusMode, setFocusMode] = useState(false)
   const [isGenerating, setIsGenerating] = useState(false)
+  const [transcriptKey, setTranscriptKey] = useState<string | null>(null)
   const [sessionTranscript, setSessionTranscript] = useState<SessionTranscriptMessage[]>([])
   const [sessionTranscriptLoading, setSessionTranscriptLoading] = useState(false)
   const [sessionTranscriptError, setSessionTranscriptError] = useState<string | null>(null)
@@ -60,6 +94,12 @@ export function ChatWorkspace({ mode = 'embedded', onClose }: ChatWorkspaceProps
   const isOverlay = mode === 'overlay'
   const selectedConversation = conversations.find((c) => c.id === activeConversation)
   const selectedSession = selectedConversation?.session
+  const transcriptScope = JSON.stringify([
+    activeConversation,
+    selectedSession?.sessionKind,
+    selectedSession?.sessionKey,
+    selectedSession?.sessionId,
+  ])
 
   // Detect mobile
   useEffect(() => {
@@ -78,10 +118,11 @@ export function ChatWorkspace({ mode = 'embedded', onClose }: ChatWorkspaceProps
 
   // Load agents list
   useEffect(() => {
+    let live = true
     async function loadAgents() {
       try {
         const data = await apiFetch<{ agents?: Agent[] }>('/api/agents')
-        if (data.agents) setAgents(data.agents)
+        if (live && data.agents) setAgents(data.agents)
       } catch (err) {
         // Graceful degradation: apiFetch throws on non-2xx (where the
         // original `if (!res.ok) return` returned silently). Swallow here so
@@ -91,32 +132,70 @@ export function ChatWorkspace({ mode = 'embedded', onClose }: ChatWorkspaceProps
     }
 
     loadAgents()
+    return () => {
+      live = false
+    }
   }, [setAgents])
 
   // Load messages when conversation changes
-  const loadMessages = useCallback(async () => {
+  const loadMessages = useCallback(async (earlier = false) => {
     if (!activeConversation) return
     if (activeConversation.startsWith('session:')) {
       setChatMessages([])
       return
     }
 
+    const version=generation.current
+    const request=JSON.stringify([version,earlier,book.get(draftKey).nonce])
+    if(inflight.current.has(request))return
+    inflight.current.add(request)
     try {
-      const data = await apiFetch<{ messages?: ChatMessage[] }>(
-        `/api/chat/messages?conversation_id=${encodeURIComponent(activeConversation)}&limit=100`
+      const original=book.get(draftKey).nonce
+      const current = useMissionControl.getState().chatMessages.filter(m => m.conversation_id === activeConversation && m.id > 0)
+      const before = earlier && current.length ? '&before=' + current[0].id : ''
+      const data = await apiFetch<{ messages?: ChatMessage[]; total: number;receipt?:number }>(
+        `/api/chat/messages?conversation_id=${encodeURIComponent(activeConversation)}&limit=100&latest=1${before}${original?'&nonce='+original:''}`
       )
-      if (data.messages) setChatMessages(data.messages)
+      if(version!==generation.current)return
+      if (data.messages && useMissionControl.getState().activeConversation === activeConversation) {
+        const latest = useMissionControl.getState().chatMessages.filter(m => m.conversation_id === activeConversation)
+        const merged = new Map(latest.filter(m => m.id > 0).map(m => [m.id, m]))
+        for (const message of data.messages) merged.set(message.id, message)
+        setChatMessages([...Array.from(merged.values()).sort((a, b) => a.id - b.id), ...latest.filter(m => m.id < 0)])
+        setHasEarlier(merged.size < data.total)
+        setLoaded(activeConversation)
+        setSync('Last sync '+new Date().toLocaleTimeString())
+        if(original && data.receipt && book.get(draftKey).nonce===original){
+          book.resolve(draftKey,original)
+          setDeliveryNotice('Saved as message #'+data.receipt+'. Gateway delivery unverified.')
+        }
+      }
     } catch (err) {
       // Graceful degradation: apiFetch throws on non-2xx (where the original
       // `if (!res.ok) return` returned silently). Swallow so the polling loader
       // keeps the current messages instead of throwing into the poller.
+      if(version===generation.current)setSync('History unavailable. Check again.')
       log.error('Failed to load messages:', err)
+    } finally {
+      inflight.current.delete(request)
     }
-  }, [activeConversation, setChatMessages])
+  }, [activeConversation, setChatMessages,book,draftKey])
 
   useEffect(() => {
-    loadMessages()
+    setDeliveryNotice('')
+    setHasEarlier(false)
+    void loadMessages()
   }, [loadMessages])
+
+  const online=connection.sseConnected
+  const wasOnline=useRef(online)
+  useEffect(()=>{
+    if(online && !wasOnline.current){
+      if(activeConversation?.startsWith('session:'))setSessionReloadNonce(n=>n+1)
+      else void loadMessages()
+    }
+    wasOnline.current=online
+  },[online,activeConversation,loadMessages])
 
   // Poll for new messages (visibility-aware). Also active for `session:`
   // conversations as a fallback when SSE drops — pauseWhenSseConnected makes
@@ -147,7 +226,7 @@ export function ChatWorkspace({ mode = 'embedded', onClose }: ChatWorkspaceProps
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [isOverlay, onClose])
 
-  // Send message handler with optimistic updates
+  // Keep the draft locked until this attempt has a receipt.
   const handleSend = async (content: string, attachments?: ChatAttachment[]) => {
     if (!activeConversation) return
 
@@ -159,49 +238,51 @@ export function ChatWorkspace({ mode = 'embedded', onClose }: ChatWorkspaceProps
       to = activeConversation.replace('agent_', '')
     }
 
-    // Create optimistic message with negative temp ID
-    pendingIdRef.current -= 1
-    const tempId = pendingIdRef.current
-    const optimisticMessage = {
-      id: tempId,
-      conversation_id: activeConversation,
-      from_agent: 'human',
-      to_agent: to,
-      content: cleanContent,
-      message_type: 'text' as const,
-      attachments,
-      created_at: Math.floor(Date.now() / 1000),
-      pendingStatus: 'sending' as const,
-    }
-
-    addChatMessage(optimisticMessage)
+    if (changedRoute || (forwardTo && target !== to) || book.get(draftKey).nonce) return
+    const original = crypto.randomUUID()
+    const version = generation.current
+    book.update(draftKey, { nonce: original })
+    setForwardTo('')
     setIsGenerating(true)
 
     try {
-      const data = await apiFetch<{ message?: ChatMessage }>('/api/chat/messages', {
+      const data = await apiFetch<{
+        message?: ChatMessage
+        forward?: { delivered: boolean; reason?: string }
+      }>('/api/chat/messages', {
         method: 'POST',
         body: JSON.stringify({
           from: 'human',
           to,
+          nonce: original,
           content: cleanContent,
           conversation_id: activeConversation,
           message_type: 'text',
           attachments,
-          forward: true,
+          forward: !!forwardTo,
+          expectedBinding: forwardTo ? binding : undefined,
         }),
       })
 
       if (data.message) {
-        replacePendingMessage(tempId, data.message)
+        book.resolve(draftKey, original)
+        if (version !== generation.current) return
+        addChatMessage(data.message)
+        if (useMissionControl.getState().activeConversation === activeConversation)
+          setDeliveryNotice(
+            data.forward && !data.forward.delivered
+              ? 'Saved but not delivered. Check the gateway session.'
+              : '',
+          )
       }
     } catch (err) {
-      // apiFetch throws on non-2xx; the original code handled both the
-      // non-ok branch and the network catch identically by marking the
-      // optimistic message failed. Preserve that single failure path here.
-      log.error('Failed to send message:', err)
-      updatePendingMessage(tempId, { pendingStatus: 'failed' })
+      if (book.get(draftKey).nonce !== original) return
+      if (err instanceof ApiError && [400, 403, 422, 429].includes(err.status)) {
+        book.update(draftKey, { nonce: undefined })
+        if (version === generation.current) setDeliveryNotice('Message rejected. Draft retained.')
+      } else if (version === generation.current) void loadMessages()
     } finally {
-      setIsGenerating(false)
+      if (version === generation.current) setIsGenerating(false)
     }
   }
 
@@ -253,13 +334,15 @@ export function ChatWorkspace({ mode = 'embedded', onClose }: ChatWorkspaceProps
     setSessionTranscriptError(null)
 
     // Gateway sessions use the gateway transcript API
-    const url = sessionMeta.sessionKind === 'gateway'
-      ? `/api/sessions/transcript/gateway?key=${encodeURIComponent(sessionMeta.sessionKey || sessionMeta.sessionId)}&limit=50`
-      : `/api/sessions/transcript?kind=${encodeURIComponent(sessionMeta.sessionKind)}&id=${encodeURIComponent(sessionMeta.sessionId)}&limit=40`
+    const url =
+      sessionMeta.sessionKind === 'gateway'
+        ? `/api/sessions/transcript/gateway?key=${encodeURIComponent(sessionMeta.sessionKey || sessionMeta.sessionId)}&limit=50`
+        : `/api/sessions/transcript?kind=${encodeURIComponent(sessionMeta.sessionKind)}&id=${encodeURIComponent(sessionMeta.sessionId)}&limit=40`
 
     apiFetch<{ messages?: SessionTranscriptMessage[] }>(url)
       .then((data) => {
         if (cancelled) return
+        setTranscriptKey(transcriptScope)
         setSessionTranscript(Array.isArray(data?.messages) ? data.messages : [])
       })
       .catch((err) => {
@@ -277,7 +360,7 @@ export function ChatWorkspace({ mode = 'embedded', onClose }: ChatWorkspaceProps
     return () => {
       cancelled = true
     }
-  }, [selectedSession, sessionReloadNonce])
+  }, [selectedSession, sessionReloadNonce, transcriptScope])
 
   const refreshSessionTranscript = useCallback(() => {
     setSessionReloadNonce((v) => v + 1)
@@ -288,6 +371,7 @@ export function ChatWorkspace({ mode = 'embedded', onClose }: ChatWorkspaceProps
     displayName?: string
     colorTag?: string
   }) => {
+    const version = generation.current
     const body = {
       key: payload.prefKey,
       name: payload.displayName || null,
@@ -307,7 +391,7 @@ export function ChatWorkspace({ mode = 'embedded', onClose }: ChatWorkspaceProps
       throw new Error(extractApiErrorMessage(err, 'Failed to save session preferences'))
     }
 
-    if (!activeConversation) return
+    if (!activeConversation || generation.current !== version) return
     setConversations(
       conversations.map((conv) => {
         if (conv.id !== activeConversation || !conv.session) return conv
@@ -332,6 +416,7 @@ export function ChatWorkspace({ mode = 'embedded', onClose }: ChatWorkspaceProps
           {/* Back button on mobile when in chat view */}
           {isMobile && !showConversations && (
             <Button
+              aria-label="Back to conversations"
               onClick={handleBackToList}
               variant="ghost"
               size="icon-xs"
@@ -406,13 +491,13 @@ export function ChatWorkspace({ mode = 'embedded', onClose }: ChatWorkspaceProps
         {/* Conversations sidebar */}
         {showConversations && !focusMode && (
           <div className={`${isMobile ? 'w-full' : 'w-56 border-r border-border'} shrink-0`}>
-            <ConversationList onNewConversation={handleNewConversation} />
+            <ConversationList agents={agents} onNewConversation={handleNewConversation} />
           </div>
         )}
 
         {/* Message area */}
         {(!isMobile || !showConversations) && (
-          <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex min-w-0 flex-1 flex-col overflow-y-auto">
             {/* Conversation header */}
             {activeConversation && splitPanes.length === 0 && (
               <div className="bg-surface-1 flex shrink-0 items-center gap-2 border-b border-border/50 px-4 py-2">
@@ -502,9 +587,10 @@ export function ChatWorkspace({ mode = 'embedded', onClose }: ChatWorkspaceProps
               <>
                 {selectedConversation?.source === 'session' && selectedConversation.session ? (
                   <SessionConversationView
-                    key={selectedConversation.session.sessionId}
+                    key={JSON.stringify([activeConversation,selectedSession?.sessionKey,selectedSession?.sessionId])}
+                    book={book}
                     session={selectedConversation.session}
-                    messages={sessionTranscript}
+                    messages={transcriptKey===transcriptScope?sessionTranscript:[]}
                     loading={sessionTranscriptLoading}
                     error={sessionTranscriptError}
                     onRefreshTranscript={refreshSessionTranscript}
@@ -512,12 +598,24 @@ export function ChatWorkspace({ mode = 'embedded', onClose }: ChatWorkspaceProps
                   />
                 ) : (
                   <>
-                    <MessageList />
+                    {hasEarlier && <button className="p-2 text-sm" onClick={() => void loadMessages(true)}>Earlier messages</button>}
+                    <div className="flex flex-wrap gap-2 text-xs p-2" role="status">{sync} {!online && '· Live updates offline. Polling history.'}
+                      <button onClick={()=>void loadMessages()}>Refresh history</button>
+                    </div>
+                    {loaded===activeConversation && <MessageList />}
+                    {nonce && !isGenerating && <div role="status" className="p-2 text-sm">Send unconfirmed. Refresh history before sending again.
+                      <button className="p-2" onClick={()=>{book.update(draftKey,{nonce:undefined});setDeliveryNotice('Sending again may duplicate the original.')}}>Edit as new message</button>
+                    </div>}
+                    {deliveryNotice && <p role="status" className="p-2 text-sm">{deliveryNotice}</p>}
                     <ChatIndicators notifications={notifications} />
-                    <ChatInput
+                    <label className="p-2 text-sm [overflow-wrap:anywhere]">
+                      <input type="checkbox" checked={!!forwardTo} disabled={!!nonce || (!destination && !forwardTo)} onChange={e=>setForwardTo(e.target.checked?destination:'')}/>
+                      {' '}Forward to OpenClaw · {changedRoute?'Destination changed. Uncheck to review.':forwardTo?target+' · '+binding:'Local inbox only'+(target?' · '+target:'')}
+                    </label>
+                    <ChatInput key={draftKey} book={book} draftKey={draftKey}
                       onSend={handleSend}
                       onAbort={handleAbort}
-                      disabled={!canSendMessage}
+                      disabled={!canSendMessage || changedRoute}
                       agents={agents.map(a => ({ name: a.name, role: a.role }))}
                       isGenerating={isGenerating}
                     />
@@ -533,6 +631,7 @@ export function ChatWorkspace({ mode = 'embedded', onClose }: ChatWorkspaceProps
 }
 
 function SessionConversationView({
+  book,
   session,
   messages,
   loading,
@@ -540,6 +639,7 @@ function SessionConversationView({
   onRefreshTranscript,
   onSavePreferences,
 }: {
+  book:DraftBook
   session: NonNullable<Conversation['session']>
   messages: SessionTranscriptMessage[]
   loading: boolean
@@ -548,11 +648,14 @@ function SessionConversationView({
   onSavePreferences: (payload: { prefKey: string; displayName?: string; colorTag?: string }) => Promise<void>
 }) {
   const isGatewaySession = session.sessionKind === 'gateway'
+  const unavailable = session.sessionKind === 'hermes' ? 'Hermes transcript only. Continue in Hermes.' :
+    isGatewaySession && !session.sessionKey ? 'Transcript only. The gateway session has no bound key.' : null
   const isPtyCapableKind = session.sessionKind === 'claude-code' || session.sessionKind === 'codex-cli'
   const [viewMode, setViewMode] = useState<'terminal' | 'transcript'>('transcript')
   const prevSessionIdRef = useRef(session.sessionId)
   const transcriptScrollRef = useRef<HTMLDivElement | null>(null)
-  const [continuePrompt, setContinuePrompt] = useState('')
+  const sessionDraft = JSON.stringify(['session', session.sessionKind, session.sessionKey, session.sessionId])
+  const { text: continuePrompt, nonce: attempt } = useDraft(book, sessionDraft)
   const [continueBusy, setContinueBusy] = useState(false)
   const [continueError, setContinueError] = useState<string | null>(null)
   const [nameDraft, setNameDraft] = useState(session.displayName || '')
@@ -584,16 +687,39 @@ function SessionConversationView({
     container.scrollTop = container.scrollHeight
   }, [messages, loading])
 
+  const agentName = session.agent || session.sessionId.split(':')[1] || 'unknown'
+  const [check, setCheck] = useState(0)
+  useEffect(() => {
+    if (!isGatewaySession || !attempt || continueBusy) return
+    let live = true
+    const conversation = encodeURIComponent('agent_' + agentName)
+    apiFetch<{ receipt?: number }>(
+      `/api/chat/messages?conversation_id=${conversation}&limit=1&nonce=${attempt}`,
+    )
+      .then(({ receipt }) => {
+        if (!live || !receipt || book.get(sessionDraft).nonce !== attempt) return
+        book.resolve(sessionDraft, attempt)
+        setContinueError('Saved as message #' + receipt + '. Check transcript for delivery.')
+      })
+      .catch(() => {
+        if (live) setContinueError('Receipt unavailable. Check again.')
+      })
+    return () => {
+      live = false
+    }
+  }, [book, sessionDraft, agentName, isGatewaySession, attempt, continueBusy, check])
+
   const handleContinueSession = async () => {
     const prompt = continuePrompt.trim()
-    if (!prompt || continueBusy) return
+    if (unavailable || !prompt || continueBusy || book.get(sessionDraft).nonce) return
+    const sendId = crypto.randomUUID()
+    book.update(sessionDraft, { nonce: sendId })
 
     setContinueBusy(true)
     setContinueError(null)
     try {
       if (isGatewaySession) {
         // Gateway sessions: forward message to the agent via chat messages API
-        const agentName = session.agent || session.sessionId.split(':')[1] || 'unknown'
         let data: {
           forward?: { attempted?: boolean; delivered?: boolean; reason?: string }
           message?: { metadata?: { forwardInfo?: { attempted?: boolean; delivered?: boolean; reason?: string } } }
@@ -604,6 +730,7 @@ function SessionConversationView({
             body: JSON.stringify({
               from: 'human',
               to: agentName,
+              nonce:sendId,
               content: prompt,
               conversation_id: `agent_${agentName}`,
               message_type: 'text',
@@ -620,9 +747,8 @@ function SessionConversationView({
         if (fwd?.attempted && !fwd?.delivered) {
           setContinueError(`Message saved but not delivered: ${fwd.reason || 'unknown'}`)
         }
-        setContinuePrompt('')
-        // Refresh transcript after a short delay to capture the response
-        setTimeout(() => onRefreshTranscript(), 2000)
+        book.resolve(sessionDraft,sendId)
+        onRefreshTranscript()
       } else {
         // Debug logs retained (commented) for future troubleshooting of the
         // /chat → MC → host claude session pipeline.
@@ -643,7 +769,7 @@ function SessionConversationView({
           throw new Error(extractApiErrorMessage(err, 'Failed to continue session'))
         }
         void data
-        setContinuePrompt('')
+        book.resolve(sessionDraft,sendId)
         // The reply from `data.reply` is intentionally not surfaced inline here:
         // claude has already written both the user prompt and the assistant
         // reply to the host session jsonl, and onRefreshTranscript() pulls them
@@ -809,16 +935,25 @@ function SessionConversationView({
         </div>
       )}
 
+      {unavailable ? <p className="p-3 text-sm text-muted-foreground">{unavailable}</p> : (<>
+      <p className="px-4 py-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+        Continue {getSessionKindLabel(session.sessionKind)} · {session.displayName || session.agent || session.sessionId} · {session.model || 'Inherited model'} · Same session and effort
+      </p>
       {/* Continue session input — reply is appended to the transcript above
           via onRefreshTranscript(); only show transient errors here so the
           input row stays anchored to the bottom regardless of reply size. */}
       <div className="border-t border-border/50 px-4 py-2">
+        {attempt && !continueBusy && <p role="status">Send unconfirmed.
+          <button className="p-2" onClick={()=>{setCheck(c=>c+1);onRefreshTranscript()}}>Check transcript</button>
+          <button className="p-2" onClick={()=>{book.update(sessionDraft,{nonce:undefined});setContinueError('Sending again may duplicate the original.')}}>Edit as new message</button>
+        </p>}
         {continueError && <div className="mb-1 text-xs text-red-400">{continueError}</div>}
         <div className="flex items-center gap-2">
           <span className={`font-mono-tight text-xs ${isGatewaySession ? 'text-cyan-400/60' : 'text-green-400/60'}`}>{isGatewaySession ? '>' : '$'}</span>
           <input
             value={continuePrompt}
-            onChange={(e) => setContinuePrompt(e.target.value)}
+            disabled={!!attempt}
+            onChange={(e) => book.update(sessionDraft,{text:e.target.value})}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault()
@@ -832,13 +967,14 @@ function SessionConversationView({
             onClick={handleContinueSession}
             size="sm"
             variant="ghost"
-            disabled={continueBusy || !continuePrompt.trim()}
+            disabled={!!attempt || continueBusy || !continuePrompt.trim()}
             className="h-7 px-3 text-xs"
           >
             {continueBusy ? '...' : 'Send'}
           </Button>
         </div>
       </div>
+      </>)}
     </div>
   )
 }

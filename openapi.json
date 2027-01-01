@@ -2791,6 +2791,26 @@
         }
       }
     },
+    "/api/chat/threads": {
+      "get": {
+        "tags": ["Chat"],
+        "summary": "List scoped inbox or replay a thread by cursor",
+        "operationId": "readChatThreads",
+        "parameters": [
+          {"in":"query","name":"thread","schema":{"type":"integer"}},
+          {"in":"query","name":"before","schema":{"type":"integer"}},
+          {"in":"query","name":"after","schema":{"type":"integer"}}
+        ],
+        "responses": {"200":{"description":"Member inbox and chronological message page"}}
+      },
+      "post": {
+        "tags": ["Chat"],
+        "summary": "Open, send, acknowledge, approve, deny or safely retry a turn",
+        "operationId": "updateChatThread",
+        "requestBody": {"required":true,"content":{"application/json":{"schema":{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["open","send","read","approve","deny","retry"]}}}}}},
+        "responses": {"200":{"description":"Recorded action"},"403":{"description":"Membership or state denied"}}
+      }
+    },
     "/api/chat/messages": {
       "get": {
         "tags": [
