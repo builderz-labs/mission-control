@@ -1,3 +1,5 @@
+import { prepareTaskDecision } from '@/lib/task-decision'
+import type { Task } from '@/lib/db'
 import { NextRequest, NextResponse } from 'next/server'
 import { getDatabase, db_helpers } from '@/lib/db'
 import { requireRole } from '@/lib/auth'
@@ -95,39 +97,47 @@ export async function POST(request: NextRequest) {
     const workspaceId = auth.user.workspace_id ?? 1;
 
     const result = db.transaction(() => {
-      const task = db.prepare('SELECT title, status FROM tasks WHERE id = ? AND workspace_id = ?')
-        .get(taskId, workspaceId) as { title: string; status: string } | undefined
+      const task = db.prepare('SELECT * FROM tasks WHERE id = ? AND workspace_id = ?')
+        .get(taskId, workspaceId) as Task | undefined
       if (!task) return { error: 'Task not found', status: 404 }
+      const decision = prepareTaskDecision(db, task, auth.user, 'task_review', validated.data.decision, validated.data)
+      if (!('record' in decision)) return decision
+      if (task.status === 'done' && (status !== 'approved' || validated.data.decision)) {
+        return { error: 'Task already completed.', status: 409 }
+      }
       if (task.status === 'awaiting_owner') {
         return { error: 'Resume the task before submitting a review.', status: 409 }
       }
 
       const review = db.prepare(`
-        INSERT INTO quality_reviews (task_id, reviewer, status, notes, workspace_id)
-        VALUES (?, ?, ?, ?, ?)
-      `).run(taskId, reviewer, status, notes, workspaceId)
+        INSERT INTO quality_reviews (task_id, reviewer, status, notes, workspace_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run(taskId, reviewer, status, notes, workspaceId, decision.now)
 
       if (status === 'approved') {
         db.prepare(`
-          UPDATE tasks SET status = 'done', updated_at = unixepoch(),
-            completed_at = CASE WHEN status = 'done' THEN completed_at ELSE COALESCE(completed_at, unixepoch()) END
+          UPDATE tasks SET status = 'done', updated_at = ?,
+            completed_at = CASE WHEN status = 'done' THEN completed_at ELSE COALESCE(completed_at, ?) END
           WHERE id = ? AND workspace_id = ?
-        `).run(taskId, workspaceId)
+        `).run(decision.now, decision.now, taskId, workspaceId)
       } else {
-        db.prepare('UPDATE tasks SET status = ?, error_message = ?, updated_at = unixepoch() WHERE id = ? AND workspace_id = ?')
-          .run('in_progress', `Quality review rejected by ${reviewer}: ${notes}`, taskId, workspaceId)
+        db.prepare('UPDATE tasks SET status = ?, error_message = ?, updated_at = ? WHERE id = ? AND workspace_id = ?')
+          .run('in_progress', `Quality review rejected by ${reviewer}: ${notes}`, decision.now, taskId, workspaceId)
       }
-      return { task, id: review.lastInsertRowid }
+      return { task, receipt: decision.record(Number(review.lastInsertRowid)), replayed: false } as const
     }).immediate()
     if ('error' in result) return NextResponse.json({ error: result.error }, { status: result.status })
+
+    const response = { success: true, id: result.receipt.review_id, receipt: result.receipt, replayed: result.replayed }
+    if (result.replayed) return NextResponse.json(response)
 
     db_helpers.logActivity(
       'quality_review',
       'task',
       taskId,
-      reviewer,
+      auth.user.username,
       `Quality review ${status} for task: ${result.task.title}`,
-      { status, notes },
+      { reviewer, status, notes },
       workspaceId
     )
 
@@ -136,10 +146,10 @@ export async function POST(request: NextRequest) {
       id: taskId,
       status: status === 'approved' ? 'done' : 'in_progress',
       previous_status: result.task.status,
-      updated_at: Math.floor(Date.now() / 1000),
+      updated_at: result.receipt.decided_at,
     })
 
-    return NextResponse.json({ success: true, id: result.id })
+    return NextResponse.json(response)
   } catch (error) {
     logger.error({ err: error }, 'POST /api/quality-review error')
     return NextResponse.json({ error: 'Failed to create quality review' }, { status: 500 })

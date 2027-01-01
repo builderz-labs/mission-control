@@ -1266,6 +1266,35 @@ export function TaskBoardPanel() {
 }
 
 // Task Detail Modal Component (placeholder - would be implemented separately)
+function decisionId() {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+  // getRandomValues is also available on local HTTP deployments.
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 15) | 64
+  bytes[8] = (bytes[8] & 63) | 128
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
+}
+
+// A lost response can follow a committed write. Reuse the same decision ID
+// exactly once so the server returns the original receipt if it already ran.
+async function submitTaskDecision(task: Task, path: string, method: 'PUT' | 'POST', fields: Record<string, unknown>) {
+  const body = JSON.stringify({
+    ...fields,
+    decision: {
+      id: decisionId(), revision: task.metadata?.decision_revision ?? null,
+      status: task.status, updated_at: task.updated_at,
+      assigned_to: task.assigned_to ?? null, claim: task.metadata?.dispatch_claim ?? null,
+    },
+  })
+  try {
+    await apiFetch(path, { method, body })
+  } catch (error) {
+    if (!(error instanceof ApiError) || !['NETWORK_ERROR', 'SERVER_ERROR', 'PARSE_ERROR'].includes(error.code)) throw error
+    await apiFetch(path, { method, body })
+  }
+}
+
 export function TaskDetailModal({
   task,
   agents,
@@ -1299,6 +1328,7 @@ export function TaskDetailModal({
   const [reviews, setReviews] = useState<any[]>([])
   const [reviewStatus, setReviewStatus] = useState<'approved' | 'rejected'>('approved')
   const [reviewNotes, setReviewNotes] = useState('')
+  const [reviewing, setReviewing] = useState(false)
   const [retrying, setRetrying] = useState(false)
   const [retryError, setRetryError] = useState<string | null>(null)
   const [reviewError, setReviewError] = useState<string | null>(null)
@@ -1408,26 +1438,20 @@ export function TaskDetailModal({
 
   const handleSubmitReview = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (reviewing) return
+    setReviewing(true)
     try {
       setReviewError(null)
-      // raw:true preserves the unconditional body parse + !response.ok gate.
-      const response = await apiFetch<Response>('/api/quality-review', {
-        method: 'POST',
-        raw: true,
-        body: JSON.stringify({
-          taskId: task.id,
-          reviewer,
-          status: reviewStatus,
-          notes: reviewNotes
-        })
+      await submitTaskDecision(task, '/api/quality-review', 'POST', {
+        taskId: task.id, reviewer, status: reviewStatus, notes: reviewNotes,
       })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.error || 'Failed to submit review')
       setReviewNotes('')
       await fetchReviews()
       onUpdate()
     } catch (error) {
-      setReviewError('Failed to submit review')
+      setReviewError(error instanceof Error ? error.message : 'Failed to submit review')
+    } finally {
+      setReviewing(false)
     }
   }
 
@@ -1607,10 +1631,7 @@ export function TaskDetailModal({
                 setRetrying(true)
                 setRetryError(null)
                 try {
-                  await apiFetch(`/api/tasks/${task.id}`, {
-                    method: 'PUT',
-                    body: JSON.stringify({ retry: true }),
-                  })
+                  await submitTaskDecision(task, `/api/tasks/${task.id}`, 'PUT', { retry: true })
                   onUpdate()
                   onClose()
                 } catch (error) {
@@ -1916,7 +1937,7 @@ export function TaskDetailModal({
                     className="flex-1 bg-surface-1 text-foreground border border-border rounded-md px-2 py-1 text-xs"
                     placeholder={t('reviewNotesPlaceholder')}
                   />
-                  <Button type="submit" variant="success" size="xs">
+                  <Button type="submit" variant="success" size="xs" disabled={reviewing}>
                     {t('submit')}
                   </Button>
                 </div>
