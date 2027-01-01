@@ -253,3 +253,69 @@ it('shares a pending bootstrap, stops the last poller and keeps hidden agents se
   expect(manual.result.current.data).toBe(4)
   expect(hidden.result.current.data).toBe(2)
 })
+
+it.each([
+  { page: 'Tasks', paths: ['/api/agents', '/api/projects'], delay: 3 },
+  { page: 'Agents', paths: ['/api/projects'], delay: 1 },
+])('starts $page reads once on early SSE open and replaces them on reconnect', async ({ paths, delay }) => {
+  const { useServerEvents } = await import('../use-server-events')
+  const sources: FakeSource[] = []
+  class FakeSource {
+    constructor() { sources.push(this) }
+    onopen!: () => void
+    onerror!: () => void
+    close() {}
+  }
+  vi.stubGlobal('EventSource', FakeSource)
+  vi.spyOn(Math, 'random').mockReturnValue(0)
+  const pending: Array<(response: Response) => void> = []
+  request.mockImplementation(() => new Promise(resolve => pending.push(resolve)))
+  renderHook(() => useServerEvents())
+  // Replay the 320x640 touch trace. Tasks preloads both paths, Agents only projects.
+  const shell = paths.map(url => renderHook(() => useSharedRead<number>(url, null)))
+  await advance(delay)
+  expect(request).not.toHaveBeenCalled()
+  act(() => sources[0].onopen())
+  await advance(20)
+  expect(request.mock.calls.map(([url]) => url)).toEqual(paths)
+  expect(request.mock.calls.every(([, options]) => !options?.signal?.aborted)).toBe(true)
+
+  act(() => sources[0].onerror())
+  await advance(1000)
+  act(() => sources[1].onopen())
+  expect(request.mock.calls.map(([url]) => url)).toEqual([...paths, ...paths])
+  expect(request.mock.calls.slice(0, paths.length).every(([, options]) => options?.signal?.aborted)).toBe(true)
+  await act(async () => { pending.slice(paths.length).forEach(resolve => resolve(Response.json(2))) })
+  await act(async () => { pending.slice(0, paths.length).forEach(resolve => resolve(Response.json(1))) })
+  for (const hook of shell) expect(hook.result.current.data).toBe(2)
+})
+
+it('replaces a slow pre-stream snapshot when the first SSE open misses a mutation', async () => {
+  vi.stubGlobal('EventSource', class {})
+  let finish!: (response: Response) => void
+  request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const hook = renderHook(() => useSharedRead<number>('/api/projects', null))
+  await advance(16)
+  expect(request).toHaveBeenCalledTimes(1)
+  // The pending GET captured version 1. Version 2 was written before SSE opened.
+  await act(async () => initial.setConnection({ sseConnected: true }))
+  expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true)
+  expect(hook.result.current.data).toBe(2)
+  await act(async () => { finish(Response.json(1)) })
+  expect(hook.result.current.data).toBe(2)
+})
+
+it('cancels the initial SSE wait on a scope reset or explicit refresh', async () => {
+  vi.stubGlobal('EventSource', class {})
+  const hook = renderHook(() => useSharedRead<number>('/api/agents?show_hidden=true', null))
+  await advance(5)
+  act(() => initial.setCurrentUser(null))
+  await advance(20)
+  expect(request).not.toHaveBeenCalled()
+  act(() => initial.setCurrentUser({ ...user, workspace_id: 2 }))
+  await advance(5)
+  await act(async () => { await hook.result.current.refresh() })
+  expect(hook.result.current.data).toBe(1)
+  await advance(20)
+  expect(request.mock.calls.map(([url]) => url)).toEqual(['/api/agents?show_hidden=true'])
+})

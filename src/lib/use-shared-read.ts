@@ -19,6 +19,7 @@ class SharedRead {
   private timer?: ReturnType<typeof setInterval>
   private interval?: number
   private pending?: AbortController
+  private bootstrapTimer?: ReturnType<typeof setTimeout>
   private deadline?: ReturnType<typeof setTimeout>
 
   constructor(readonly path: string) {}
@@ -38,6 +39,7 @@ class SharedRead {
   }
 
   stop() {
+    clearTimeout(this.bootstrapTimer)
     clearInterval(this.timer)
     this.interval = undefined
     clearTimeout(this.deadline)
@@ -46,11 +48,20 @@ class SharedRead {
   }
 
   bootstrap() {
-    if (!this.pending && this.snapshot === empty) void this.refresh()
+    if (this.pending || this.snapshot !== empty || document.hidden || reads.get(this.path) !== this) return
+    // Give the initial SSE handshake one frame budget to start the snapshot.
+    // If it takes longer, fetch anyway. A later open must replace that read
+    // because SSE cannot replay changes that occurred before it connected.
+    if (typeof EventSource !== 'undefined' && useMissionControl.getState().connection.sseConnected === undefined) {
+      this.bootstrapTimer = setTimeout(() => { void this.refresh() }, 16)
+    } else {
+      void this.refresh()
+    }
   }
 
   async refresh() {
     if (document.hidden || reads.get(this.path) !== this) return
+    clearTimeout(this.bootstrapTimer)
     clearTimeout(this.deadline)
     this.pending?.abort()
     const request = new AbortController()
