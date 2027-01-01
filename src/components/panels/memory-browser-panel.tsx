@@ -7,6 +7,7 @@ import { Loader } from '@/components/ui/loader'
 import { useMissionControl } from '@/store'
 import { apiFetch } from '@/lib/api-client'
 import { createClientLogger } from '@/lib/client-logger'
+import { ProjectKnowledge } from './project-knowledge'
 import { MemoryGraph } from './memory-graph'
 
 const log = createClientLogger('MemoryBrowser')
@@ -106,6 +107,7 @@ export function MemoryBrowserPanel() {
     memoryContent,
     memoryFileLinks,
     memoryHealth,
+    currentUser,
     dashboardMode,
     setMemoryFiles,
     setSelectedMemoryFile,
@@ -125,7 +127,7 @@ export function MemoryBrowserPanel() {
   const [showCreateModal, setShowCreateModal] = useState(false)
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
-  const [activeView, setActiveView] = useState<'files' | 'graph' | 'health' | 'pipeline' | 'hermes'>(!isLocal ? 'graph' : 'files')
+  const [activeView, setActiveView] = useState<'files' | 'graph' | 'health' | 'pipeline' | 'hermes' | 'project knowledge'>(!isLocal ? 'graph' : 'files')
   const [hermesMemory, setHermesMemory] = useState<{ agentMemory: string | null; userMemory: string | null; agentMemorySize: number; userMemorySize: number; agentMemoryEntries: number; userMemoryEntries: number } | null>(null)
   const [hermesInstalled, setHermesInstalled] = useState<boolean | null>(null)
   const [isLoadingHermes, setIsLoadingHermes] = useState(false)
@@ -530,26 +532,28 @@ export function MemoryBrowserPanel() {
     return elements
   }
 
-  const viewTabs = ['files', ...(!isLocal ? ['graph'] : []), 'health', 'pipeline', ...(hermesInstalled ? ['hermes'] : [])] as const
+  const viewTabs = ['files', 'project knowledge', ...(!isLocal ? ['graph'] : []), 'health', 'pipeline', ...(hermesInstalled ? ['hermes'] : [])] as const
 
   return (
     <div className="h-[calc(100vh-3.5rem)] flex flex-col overflow-hidden">
       {/* Top bar */}
-      <div className="flex items-center gap-1 px-3 py-2 border-b border-border bg-[hsl(var(--surface-0))]">
-        <button
+      <div className="flex flex-wrap items-center gap-1 px-3 py-2 border-b border-border bg-[hsl(var(--surface-0))]">
+        {activeView !== 'project knowledge' && <button
           onClick={() => setSidebarOpen(!sidebarOpen)}
           className="p-1.5 rounded hover:bg-[hsl(var(--surface-2))] text-muted-foreground text-xs font-mono"
           title={sidebarOpen ? t('hideSidebar') : t('showSidebar')}
-        >|||</button>
+        >|||</button>}
         <div className="w-px h-4 bg-border mx-1" />
         {viewTabs.map((view) => (
           <button
             key={view}
+            aria-pressed={activeView === view}
             onClick={() => setActiveView(view as typeof activeView)}
-            className={`px-2.5 py-1 rounded text-xs font-mono transition-colors capitalize ${activeView === view ? 'bg-[hsl(var(--surface-2))] text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+            className={`min-h-11 sm:min-h-8 px-2.5 py-1 rounded text-xs font-mono transition-colors capitalize ${activeView === view ? 'bg-[hsl(var(--surface-2))] text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
           >{view}</button>
         ))}
         <div className="flex-1" />
+        {activeView !== 'project knowledge' && <>
         {healthReport && (
           <span className={`text-[10px] font-mono ${statusColor(healthReport.overall)} tabular-nums mr-1`}>{healthReport.overallScore}%</span>
         )}
@@ -557,11 +561,12 @@ export function MemoryBrowserPanel() {
         {isHydratingTree && <span className="ml-2 text-[10px] text-muted-foreground/35 font-mono">{t('indexing')}</span>}
         <div className="w-px h-4 bg-border mx-1" />
         <button onClick={() => setShowCreateModal(true)} className="px-2 py-1 rounded text-xs font-mono text-muted-foreground hover:text-foreground hover:bg-[hsl(var(--surface-2))] transition-colors">{t('newFile')}</button>
+        </>}
       </div>
 
       <div className="flex flex-1 min-h-0">
         {/* Sidebar */}
-        {sidebarOpen && (
+        {sidebarOpen && activeView !== 'project knowledge' && (
           <div className="w-60 shrink-0 border-r border-border bg-[hsl(var(--surface-0))] flex flex-col min-h-0">
             <div className="p-2">
               <input type="text" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && searchFiles()} placeholder={t('searchPlaceholder')} className="w-full px-2 py-1.5 text-xs font-mono bg-[hsl(var(--surface-1))] border border-border/50 rounded text-foreground placeholder-muted-foreground/40 focus:outline-hidden focus:border-primary/30" />
@@ -599,7 +604,10 @@ export function MemoryBrowserPanel() {
 
         {/* Main content */}
         <div className="flex-1 min-w-0 flex flex-col bg-[hsl(var(--surface-0))]">
-          {activeView === 'graph' && !isLocal ? (
+          {activeView === 'project knowledge' ? (
+            <ProjectKnowledge key={`${currentUser?.tenant_id}-${currentUser?.workspace_id}-${currentUser?.id}`}
+              canEdit={currentUser?.role === 'admin' || currentUser?.role === 'operator'} />
+          ) : activeView === 'graph' && !isLocal ? (
             <div className="flex-1 p-4 overflow-hidden flex flex-col"><MemoryGraph /></div>
           ) : activeView === 'health' ? (
             <div className="flex-1 overflow-auto p-6"><HealthView report={healthReport} isLoading={isLoadingHealth} onRefresh={loadHealth} /></div>

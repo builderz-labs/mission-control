@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { SessionPortal } from '@/components/session-portal'
 import { useTranslations } from 'next-intl'
 import { useMissionControl } from '@/store'
 import { Button } from '@/components/ui/button'
@@ -770,7 +770,7 @@ export function SkillsPanel() {
         </>
       )}
 
-      {isMounted && installModal && createPortal(
+      {isMounted && installModal && (<SessionPortal>
         <div className="fixed inset-0 z-130">
           <div className="absolute inset-0 bg-black/50 backdrop-blur-xs" />
           <div className="absolute inset-0 flex items-center justify-center p-4">
@@ -857,11 +857,10 @@ export function SkillsPanel() {
               )}
             </div>
           </div>
-        </div>,
-        document.body
-      )}
+        </div>
+      </SessionPortal>)}
 
-      {isMounted && selectedSkill && createPortal(
+      {isMounted && selectedSkill && (<SessionPortal>
         <div className="fixed inset-0 z-120">
           <div className="absolute inset-0 bg-black/40" onClick={() => setSelectedSkill(null)} />
           <aside className="absolute right-0 top-0 h-full w-[min(52rem,100vw)] bg-card border-l border-border shadow-2xl flex flex-col">
@@ -919,9 +918,8 @@ export function SkillsPanel() {
               )}
             </div>
           </aside>
-        </div>,
-        document.body
-      )}
+        </div>
+      </SessionPortal>)}
     </div>
   )
 }

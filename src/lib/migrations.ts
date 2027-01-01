@@ -1,3 +1,11 @@
+import { coordinationMigration } from './cloud-coordination/pilot'
+import { localProviderReceipts } from './local-providers/receipts'
+import { extensionMigration } from './extensions/migration'
+import { paymentMigration } from './payments/migration'
+import { projectKnowledgeMigration } from './project-knowledge-migration'
+import { missionMigration } from './missions/migration'
+import { localProviderGrants } from './local-providers/grants'
+import { installThreads } from './thread-store'
 import { createHash } from 'crypto'
 import { readFileSync } from 'fs'
 import { join } from 'path'
@@ -1569,7 +1577,69 @@ const migrations: Migration[] = [
         CREATE INDEX IF NOT EXISTS idx_notifications_ws_unread ON notifications(workspace_id) WHERE read_at IS NULL;
       `)
     }
-  }
+  },
+  {
+    id: '057_dependency_wakes',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS dependency_wakes (
+          tenant_id INTEGER NOT NULL,
+          workspace_id INTEGER NOT NULL,
+          task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+          attempt_id TEXT NOT NULL,
+          dispatch_attempts INTEGER NOT NULL,
+          dependency_ids TEXT NOT NULL CHECK (json_type(dependency_ids) = 'array' AND json_array_length(dependency_ids) > 0),
+          state TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting','paused','resumed','cancelled','failed')),
+          failures INTEGER NOT NULL DEFAULT 0,
+          next_try_at INTEGER NOT NULL DEFAULT 0,
+          resumed_at INTEGER,
+          PRIMARY KEY (tenant_id, workspace_id, task_id, attempt_id),
+          -- A different delivery ID must never refresh a spent budget.
+          UNIQUE (tenant_id, workspace_id, task_id, dispatch_attempts)
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_dependency_wakes_active
+          ON dependency_wakes(task_id) WHERE state IN ('waiting','paused');
+        CREATE INDEX IF NOT EXISTS idx_dependency_wakes_due
+          ON dependency_wakes(next_try_at) WHERE state = 'waiting';
+
+        -- A change of task ownership or state retires the registration even on a same-second
+        -- round trip through a hold or a reset of the dispatch counter.
+        CREATE TRIGGER IF NOT EXISTS cancel_dependency_wake AFTER UPDATE ON tasks
+        WHEN OLD.status IS NOT NEW.status OR OLD.workspace_id IS NOT NEW.workspace_id
+          OR OLD.assigned_to IS NOT NEW.assigned_to OR OLD.project_id IS NOT NEW.project_id
+          OR OLD.dispatch_attempts IS NOT NEW.dispatch_attempts OR OLD.metadata IS NOT NEW.metadata
+          OR OLD.error_message IS NOT NEW.error_message OR OLD.completed_at IS NOT NEW.completed_at
+        BEGIN
+          UPDATE dependency_wakes SET state = 'cancelled'
+          WHERE task_id = OLD.id AND state IN ('waiting','paused');
+        END;
+      `)
+    }
+  },
+  { id: '058_chat_threads', up: installThreads },
+  localProviderGrants,
+  {
+    id: '060_chat_send_receipts',
+    up: (db) => {
+      // Early 058 databases recorded the same migration ID before these additions.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS chat_send_ids (
+          workspace INTEGER NOT NULL, actor INTEGER NOT NULL, nonce TEXT NOT NULL,
+          conversation TEXT NOT NULL, message INTEGER NOT NULL, PRIMARY KEY(workspace,actor,nonce)
+        )
+      `)
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('chat_turns') WHERE name = 'decided_at'").get()) {
+        // Historical decision times are unknown. Do not infer them from creation time.
+        db.exec('ALTER TABLE chat_turns ADD COLUMN decided_at INTEGER')
+      }
+    },
+  },
+  missionMigration,
+  projectKnowledgeMigration,
+  extensionMigration,
+  paymentMigration,
+  coordinationMigration,
+  localProviderReceipts,
 ]
 
 export function runMigrations(db: Database.Database) {

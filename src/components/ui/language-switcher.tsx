@@ -1,9 +1,8 @@
 'use client'
 
-import { useState, useRef, useEffect } from 'react'
-import { useLocale } from 'next-intl'
+import { useLocale, useTranslations } from 'next-intl'
 import { locales, localeNames, type Locale } from '@/i18n/config'
-import { Button } from '@/components/ui/button'
+import { ChoiceMenu } from './choice-menu'
 
 function setLocaleCookie(locale: Locale) {
   document.cookie = `NEXT_LOCALE=${locale};path=/;max-age=31536000;SameSite=Lax`
@@ -13,58 +12,15 @@ function setLocaleCookie(locale: Locale) {
 /** Popover-style language switcher for the header bar */
 export function LanguageSwitcher() {
   const currentLocale = useLocale() as Locale
-  const [open, setOpen] = useState(false)
-  const ref = useRef<HTMLDivElement>(null)
-
-  // Close on outside click
-  useEffect(() => {
-    if (!open) return
-    const handler = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        setOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', handler)
-    return () => document.removeEventListener('mousedown', handler)
-  }, [open])
-
+  const t = useTranslations('common')
   return (
-    <div className="relative" ref={ref}>
-      <Button
-        onClick={() => setOpen(!open)}
-        variant="ghost"
-        size="icon-sm"
-        title="Language"
-        aria-label="Language"
-      >
-        <GlobeIcon />
-      </Button>
-
-      {open && (
-        <>
-          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div className="absolute right-0 top-full mt-1 w-44 rounded-lg bg-card border border-border shadow-lg z-50 py-1 overflow-hidden">
-            {locales.map((loc) => (
-              <Button
-                key={loc}
-                onClick={() => { setLocaleCookie(loc); setOpen(false) }}
-                variant="ghost"
-                className={`w-full justify-start px-3 py-1.5 h-auto rounded-none text-sm gap-2.5 ${
-                  currentLocale === loc ? 'bg-primary/10 text-foreground' : ''
-                }`}
-              >
-                <span className="flex-1 text-xs text-left">{localeNames[loc]}</span>
-                {currentLocale === loc && (
-                  <svg className="w-3.5 h-3.5 text-primary shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M3 8.5l3.5 3.5L13 4" />
-                  </svg>
-                )}
-              </Button>
-            ))}
-          </div>
-        </>
-      )}
-    </div>
+    <ChoiceMenu
+      label={t('language')}
+      icon={<GlobeIcon />}
+      choices={locales.map(id => ({ id, label: localeNames[id] }))}
+      value={currentLocale}
+      onSelect={id => setLocaleCookie(id as Locale)}
+    />
   )
 }
 
@@ -76,7 +32,7 @@ export function LanguageSwitcherSelect() {
     <select
       value={currentLocale}
       onChange={(e) => setLocaleCookie(e.target.value as Locale)}
-      className="h-9 px-3 rounded-lg bg-secondary border border-border text-sm text-foreground cursor-pointer focus:outline-hidden focus:ring-2 focus:ring-primary/50 focus:border-primary transition-smooth"
+      className="min-h-9 max-w-full px-3 rounded-md bg-secondary text-sm text-foreground cursor-pointer focus:outline-hidden focus:ring-2 focus:ring-primary/50 focus:border-primary transition-smooth"
       aria-label="Language"
     >
       {locales.map((loc) => (

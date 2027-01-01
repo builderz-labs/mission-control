@@ -1,6 +1,6 @@
 'use client'
 
-import { createElement, useEffect, useMemo, useState } from 'react'
+import { createElement, useEffect, useMemo, useRef, useState } from 'react'
 import { usePathname, useRouter } from 'next/navigation'
 import dynamic from 'next/dynamic'
 import { NavRail } from '@/components/layout/nav-rail'
@@ -23,12 +23,13 @@ import { Loader } from '@/components/ui/loader'
 import { ProjectManagerModal } from '@/components/modals/project-manager-modal'
 import { ExecApprovalOverlay } from '@/components/modals/exec-approval-overlay'
 import { useWebSocket } from '@/lib/websocket'
+import { useSharedRead } from '@/lib/use-shared-read'
 import { useServerEvents } from '@/lib/use-server-events'
 import { completeNavigationTiming } from '@/lib/navigation-metrics'
 import { panelHref, useNavigateToPanel } from '@/lib/navigation'
 import { clearOnboardingDismissedThisSession, clearOnboardingReplayFromStart, getOnboardingSessionDecision, markOnboardingReplayFromStart, readOnboardingDismissedThisSession } from '@/lib/onboarding-session'
 import { Button } from '@/components/ui/button'
-import { useMissionControl, type CurrentUser } from '@/store'
+import { useMissionControl, type Agent, type Project, type CurrentUser } from '@/store'
 import { apiFetch, ApiError } from '@/lib/api-client'
 
 // Panels are code-split: only the active panel's JS is loaded, keeping the
@@ -37,7 +38,9 @@ const panelLoading = () => <Loader variant="panel" />
 const LogViewerPanel = dynamic(() => import('@/components/panels/log-viewer-panel').then(mod => mod.LogViewerPanel), { loading: panelLoading })
 const CronManagementPanel = dynamic(() => import('@/components/panels/cron-management-panel').then(mod => mod.CronManagementPanel), { loading: panelLoading })
 const MemoryBrowserPanel = dynamic(() => import('@/components/panels/memory-browser-panel').then(mod => mod.MemoryBrowserPanel), { loading: panelLoading })
+const PerformancePanel = dynamic(() => import('@/components/panels/performance-panel').then(mod => mod.PerformancePanel), { loading: panelLoading })
 const CostTrackerPanel = dynamic(() => import('@/components/panels/cost-tracker-panel').then(mod => mod.CostTrackerPanel), { loading: panelLoading })
+const MissionsPanel = dynamic(() => import('@/components/panels/missions-panel').then(mod => mod.MissionsPanel), { loading: panelLoading })
 const TaskBoardPanel = dynamic(() => import('@/components/panels/task-board-panel').then(mod => mod.TaskBoardPanel), { loading: panelLoading })
 const ActivityFeedPanel = dynamic(() => import('@/components/panels/activity-feed-panel').then(mod => mod.ActivityFeedPanel), { loading: panelLoading })
 const AgentSquadPanelPhase3 = dynamic(() => import('@/components/panels/agent-squad-panel-phase3').then(mod => mod.AgentSquadPanelPhase3), { loading: panelLoading })
@@ -105,7 +108,7 @@ export default function Home() {
   const tb = useTranslations('boot')
   const tp = useTranslations('page')
   const tc = useTranslations('common')
-  const { activeTab, setActiveTab, setCurrentUser, setDashboardMode, setGatewayAvailable, setLocalSessionsAvailable, setCapabilitiesChecked, setSubscription, setDefaultOrgName, setUpdateAvailable, setOpenclawUpdate, showOnboarding, setShowOnboarding, liveFeedOpen, toggleLiveFeed, showProjectManagerModal, setShowProjectManagerModal, fetchProjects, setChatPanelOpen, bootComplete, setBootComplete, setAgents, setSessions, setProjects, setInterfaceMode, setMemoryGraphAgents, setSkillsData } = useMissionControl()
+  const { activeTab, setActiveTab, setCurrentUser, setDashboardMode, setGatewayAvailable, setLocalSessionsAvailable, setCapabilitiesChecked, setSubscription, setDefaultOrgName, setUpdateAvailable, setOpenclawUpdate, showOnboarding, setShowOnboarding, liveFeedOpen, toggleLiveFeed, showProjectManagerModal, setShowProjectManagerModal, currentUser, setChatPanelOpen, bootComplete, setBootComplete, setAgents, setSessions, setProjects, setInterfaceMode, setMemoryGraphAgents, setSkillsData } = useMissionControl()
 
   // Sync URL → Zustand activeTab
   const pathname = usePathname()
@@ -137,13 +140,45 @@ export default function Home() {
     () => Object.fromEntries(STEP_KEYS.map(k => [k, 'pending']))
   )
 
+  // Keep the same subscriptions through lazy panel mount. Panels own the
+  // polling cadence. The squad alone publishes its scoped and filtered rows.
+  const agentPanel = normalizedPanel === 'agents'
+  const authenticated = stepStatuses.auth === 'done' && !!currentUser
+  const registry = useSharedRead<{ agents: Agent[] }>(
+    authenticated && !agentPanel ? '/api/agents' : null, null,
+  )
+  const { data: projectData, error: projectError, refresh: refreshProjects } =
+    useSharedRead<{ projects: Project[] }>(authenticated ? '/api/projects' : null, null)
+
+  useEffect(() => {
+    if (!agentPanel) setAgents(Array.isArray(registry.data?.agents) ? registry.data.agents : [])
+  }, [agentPanel, registry.data, setAgents])
+
+  useEffect(() => {
+    setProjects(Array.isArray(projectData?.projects) ? projectData.projects : [])
+  }, [projectData, setProjects])
+
+  // Shared reads pause while hidden. Let the shell finish boot and receive
+  // the visibility recovery snapshot instead of blocking on a paused read.
+  const [hidden, setHidden] = useState(false)
+  useEffect(() => {
+    if (bootComplete) return
+    const syncVisibility = () => setHidden(document.hidden)
+    syncVisibility()
+    document.addEventListener('visibilitychange', syncVisibility)
+    return () => document.removeEventListener('visibilitychange', syncVisibility)
+  }, [bootComplete])
+  const skipWait = hidden || (stepStatuses.auth === 'done' && !currentUser)
+  const agentsReady = skipWait || agentPanel || registry.data !== undefined || !!registry.error
+  const projectsReady = skipWait || projectData !== undefined || !!projectError
   const initSteps = useMemo(() =>
     STEP_KEYS.map(key => ({
       key,
       label: tb(bootLabelKeys[key] as Parameters<typeof tb>[0]),
-      status: stepStatuses[key] || 'pending' as const,
+      status: (key === 'agents' && agentsReady) || (key === 'projects' && projectsReady)
+        ? 'done' as const : stepStatuses[key],
     })),
-    [tb, stepStatuses]
+    [tb, stepStatuses, agentsReady, projectsReady]
   )
 
   const markStep = (key: string) => {
@@ -179,8 +214,6 @@ export default function Home() {
   }, [bootComplete])
 
   useEffect(() => {
-    setIsClient(true)
-
     if (shouldRedirectDashboardToHttps({
       protocol: window.location.protocol,
       hostname: window.location.hostname,
@@ -191,6 +224,8 @@ export default function Home() {
       window.location.replace(secureUrl.toString())
       return
     }
+
+    setIsClient(true)
 
     const connectWithEnvFallback = (localGatewayUrl: string | null) => {
       // localStorage user choice takes priority over env vars
@@ -253,9 +288,17 @@ export default function Home() {
     // Fetch current user.
     // Suppress apiFetch's built-in /login?from=… redirect: this site uses a different
     // redirect (`/login?next=…`) and must drive it from the 401 branch itself.
-    apiFetch<{ user?: CurrentUser }>('/api/auth/me', { redirectOnUnauthenticated: false })
-      .then(data => { if (data?.user) setCurrentUser(data.user); markStep('auth') })
+    const auth = new AbortController()
+    apiFetch<{ user?: CurrentUser }>('/api/auth/me', { redirectOnUnauthenticated: false, signal: auth.signal })
+      .then(data => {
+        if (auth.signal.aborted) return
+        setCurrentUser(data?.user ?? null)
+        markStep('auth')
+      })
       .catch((err: unknown) => {
+        if (auth.signal.aborted) return
+        // A failed check cannot validate a user retained across remounts.
+        setCurrentUser(null)
         if (err instanceof ApiError && err.status === 401) {
           router.replace(`/login?next=${encodeURIComponent(pathname)}`)
         }
@@ -408,11 +451,6 @@ export default function Home() {
     // Promise.allSettled and the guarded .then is skipped — same net effect (no setter,
     // step still marked via .finally / pre-fetch markStep). Panels lazy-load as fallback.
     Promise.allSettled([
-      apiFetch<{ agents?: unknown }>('/api/agents')
-        .then((agentsData) => {
-          if (agentsData?.agents) setAgents(agentsData.agents as Parameters<typeof setAgents>[0])
-        })
-        .finally(() => { markStep('agents') }),
       // Sessions can be slow with many JSONL files — don't block boot
       (() => {
         markStep('sessions')
@@ -421,11 +459,6 @@ export default function Home() {
             if (sessionsData?.sessions) setSessions(sessionsData.sessions as Parameters<typeof setSessions>[0])
           })
       })(),
-      apiFetch<{ projects?: unknown }>('/api/projects')
-        .then((projectsData) => {
-          if (projectsData?.projects) setProjects(projectsData.projects as Parameters<typeof setProjects>[0])
-        })
-        .finally(() => { markStep('projects') }),
       // Memory graph can be slow — don't block boot
       (() => {
         markStep('memory')
@@ -441,24 +474,33 @@ export default function Home() {
         .finally(() => { markStep('skills') }),
     ]).catch(() => { /* panels will lazy-load as fallback */ })
 
+    return () => auth.abort()
   // eslint-disable-next-line react-hooks/exhaustive-deps -- boot once on mount, not on every pathname change
-  }, [connect, router, setCurrentUser, setDashboardMode, setGatewayAvailable, setLocalSessionsAvailable, setCapabilitiesChecked, setSubscription, setUpdateAvailable, setShowOnboarding, setAgents, setSessions, setProjects, setInterfaceMode, setMemoryGraphAgents, setSkillsData])
+  }, [connect, router, setCurrentUser, setDashboardMode, setGatewayAvailable, setLocalSessionsAvailable, setCapabilitiesChecked, setSubscription, setUpdateAvailable, setShowOnboarding, setSessions, setInterfaceMode, setMemoryGraphAgents, setSkillsData])
 
-  if (!isClient || !bootComplete) {
+  const wasOnboarding = useRef(showOnboarding)
+  useEffect(() => {
+    if (wasOnboarding.current && !showOnboarding) void refreshProjects()
+    wasOnboarding.current = showOnboarding
+  }, [showOnboarding, refreshProjects])
+
+  // The store survives remounts. Wait for this mount's user before panels
+  // subscribe, or they read once under the prior user and again after auth.
+  if (!isClient || !bootComplete || stepStatuses.auth !== 'done') {
     return <Loader variant="page" steps={isClient ? initSteps : undefined} />
   }
 
   return (
-    <div className="flex h-screen bg-background overflow-hidden">
+    <div className="flex h-dvh flex-col md:flex-row bg-background overflow-hidden">
       <a href="#main-content" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:top-2 focus:left-2 focus:px-4 focus:py-2 focus:bg-primary focus:text-primary-foreground focus:rounded-md focus:text-sm focus:font-medium">
         {tc('skipToMainContent')}
       </a>
 
       {/* Left: Icon rail navigation (hidden on mobile, shown as bottom bar instead) */}
-      {!showOnboarding && <NavRail />}
+      {!showOnboarding && <NavRail projectsManaged />}
 
       {/* Center: Header + Content */}
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex-1 flex flex-col min-w-0 min-h-0">
         {!showOnboarding && (
           <>
             <HeaderBar />
@@ -470,7 +512,7 @@ export default function Home() {
         )}
         <main
           id="main-content"
-          className={`flex-1 overflow-auto pb-16 md:pb-0 ${showOnboarding ? 'pointer-events-none select-none blur-[2px] opacity-30' : ''}`}
+          className={`flex-1 overflow-auto ${showOnboarding ? 'pointer-events-none select-none blur-[2px] opacity-30' : ''}`}
           role="main"
           aria-hidden={showOnboarding}
         >
@@ -513,7 +555,7 @@ export default function Home() {
       {!showOnboarding && showProjectManagerModal && (
         <ProjectManagerModal
           onClose={() => setShowProjectManagerModal(false)}
-          onChanged={async () => { await fetchProjects() }}
+          onChanged={async () => { await refreshProjects() }}
         />
       )}
 
@@ -537,11 +579,11 @@ function ContentRouter({ tab }: { tab: string }) {
   // Guard: show nudge for non-essential panels in essential mode
   if (interfaceMode === 'essential' && !ESSENTIAL_PANELS.has(tab)) {
     return (
-      <div className="flex flex-col items-center justify-center py-24 text-center gap-4">
+      <div className="flex flex-col items-center justify-center px-4 py-12 text-center gap-4">
         <p className="text-sm text-muted-foreground">
           {tp('availableInFullMode', { panel: panelName })}
         </p>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap justify-center items-center gap-2">
           <Button
             variant="outline"
             size="sm"
@@ -576,6 +618,8 @@ function ContentRouter({ tab }: { tab: string }) {
           )}
         </>
       )
+    case 'missions':
+      return <MissionsPanel />
     case 'tasks':
       return <TaskBoardPanel />
     case 'agents':
@@ -598,6 +642,8 @@ function ContentRouter({ tab }: { tab: string }) {
       return <CronManagementPanel />
     case 'memory':
       return <MemoryBrowserPanel />
+    case 'performance':
+      return <PerformancePanel />
     case 'cost-tracker':
     case 'tokens':
     case 'agent-costs':

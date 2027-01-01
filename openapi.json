@@ -98,6 +98,568 @@
     }
   ],
   "paths": {
+    "/api/extensions": {
+      "get": {
+        "tags": ["Admin"],
+        "operationId": "getWorkspaceExtensions",
+        "summary": "Workspace extension settings",
+        "description": "Approved administrator session with a positive user ID and current membership in this tenant and workspace. API keys are insufficient. Returns pinned versions, grants and the latest 50 audit events. A disabled version may retain its grant.",
+        "security": [{"sessionCookie": []}, {"legacySessionCookie": []}],
+        "responses": {
+          "200": {
+            "description": "Successful workspace extension settings.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ExtensionSettings"}}}
+          },
+          "401": {
+            "description": "Authentication required.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          },
+          "403": {
+            "description": "Role, session, scope or request policy denied.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          }
+        }
+      },
+      "post": {
+        "tags": ["Admin"],
+        "operationId": "changeWorkspaceExtension",
+        "summary": "Extension policy change",
+        "description": "Approved administrator session with a positive user ID and current membership in this tenant and workspace. API keys are insufficient. Send the displayed revision and target digest. Pinning or rolling back clears access. Enable requires the matching capability, security.reports.read for agent-security or payments.preview for payments. Other actions omit grant. A stale revision or mismatched workspace returns 409.",
+        "security": [{"sessionCookie": []}, {"legacySessionCookie": []}],
+        "responses": {
+          "200": {
+            "description": "Successful extension policy change.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ExtensionSettings"}}}
+          },
+          "400": {
+            "description": "Malformed or invalid input or missing workspace context.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          },
+          "401": {
+            "description": "Authentication required.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          },
+          "403": {
+            "description": "Role, session, scope or request policy denied.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          },
+          "409": {
+            "description": "Stale state, conflicting request or unavailable action. Refresh before retrying.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ExtensionChange"}}}
+        },
+        "parameters": [
+          {
+            "name": "Sec-Fetch-Site",
+            "in": "header",
+            "schema": {"enum": ["same-origin"]},
+            "description": "Required browser request context.",
+            "required": true
+          }
+        ]
+      }
+    },
+    "/api/memory/knowledge": {
+      "get": {
+        "tags": ["Projects"],
+        "operationId": "getProjectKnowledge",
+        "summary": "Project knowledge list",
+        "description": "The project must belong to the authenticated workspace and tenant. Non-admin agent identities are denied. API keys may also use Authorization with Bearer, ApiKey or Token. Viewer or higher. Returns current entries newest first unless id selects history. Repeated and unknown parameters are rejected.",
+        "security": [{"sessionCookie": []}, {"legacySessionCookie": []}, {"apiKey": []}],
+        "responses": {
+          "200": {
+            "description": "Successful project knowledge list.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["entries", "hasMore"],
+                  "properties": {
+                    "entries": {
+                      "type": "array",
+                      "items": {"$ref": "#/components/schemas/ProjectKnowledgeEntry"},
+                      "maxItems": 50
+                    },
+                    "hasMore": {"type": "boolean"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed or invalid input or missing workspace context.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          },
+          "401": {
+            "description": "Authentication required.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          },
+          "403": {
+            "description": "Role, session, scope or request policy denied.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          },
+          "404": {
+            "description": "Project unavailable in this scope or inactive for this action.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          },
+          "500": {
+            "description": "Storage or operation failed. Refresh to confirm the saved state.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          }
+        },
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "query",
+            "schema": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+            "description": "Positive decimal project ID without leading zeros.",
+            "required": true
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "schema": {"type": "string", "format": "uuid"},
+            "description": "Return version history for this entry. Incompatible with reviewed.",
+            "required": false
+          },
+          {
+            "name": "reviewed",
+            "in": "query",
+            "schema": {"enum": ["1"]},
+            "description": "Only current reviewed versions in an active project.",
+            "required": false
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {"type": "integer", "minimum": 1, "maximum": 1000000, "default": 1},
+            "description": "One-based decimal page without leading zeros.",
+            "required": false
+          }
+        ]
+      },
+      "post": {
+        "tags": ["Projects"],
+        "operationId": "changeProjectKnowledge",
+        "summary": "Project knowledge operation",
+        "description": "The project must belong to the authenticated workspace and tenant. Non-admin agent identities are denied. API keys may also use Authorization with Bearer, ApiKey or Token. Operator or higher. Only deletion permits inactive projects. Edit creates an unreviewed version. Review, edit and delete require the current version. Delete removes all versions. Handoff returns untrusted context for distinct current reviewed entries without sending it.",
+        "security": [{"sessionCookie": []}, {"legacySessionCookie": []}, {"apiKey": []}],
+        "responses": {
+          "200": {
+            "description": "Successful project knowledge operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["id", "version"],
+                      "properties": {
+                        "id": {"type": "string", "format": "uuid"},
+                        "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["deleted"],
+                      "properties": {"deleted": {"const": true}}
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["reviewed"],
+                      "properties": {"reviewed": {"const": true}}
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["context"],
+                      "properties": {"context": {"type": "string"}}
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed or invalid input or missing workspace context.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          },
+          "401": {
+            "description": "Authentication required.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          },
+          "403": {
+            "description": "Role, session, scope or request policy denied.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          },
+          "404": {
+            "description": "Project unavailable in this scope or inactive for this action.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          },
+          "409": {
+            "description": "Stale state, conflicting request or unavailable action. Refresh before retrying.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          },
+          "500": {
+            "description": "Storage or operation failed. Refresh to confirm the saved state.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProjectKnowledgeCommand"}}}
+        }
+      }
+    },
+    "/api/missions": {
+      "get": {
+        "tags": ["Tasks"],
+        "operationId": "getWorkspaceMissions",
+        "summary": "Workspace mission list",
+        "description": "Requires a human user session in the current workspace. Agent identities and API keys are denied. Viewer or higher. Up to 100 missions ordered by latest update. An unknown ID returns an empty list.",
+        "security": [{"sessionCookie": []}, {"legacySessionCookie": []}],
+        "responses": {
+          "200": {
+            "description": "Successful workspace mission list.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["workspace_id", "canEdit", "missions", "projects", "agents"],
+                      "properties": {
+                        "workspace_id": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+                        "canEdit": {"type": "boolean"},
+                        "missions": {
+                          "type": "array",
+                          "items": {"$ref": "#/components/schemas/WorkspaceMission"},
+                          "maxItems": 100
+                        },
+                        "projects": {"type": "array", "items": {"$ref": "#/components/schemas/MissionResource"}},
+                        "agents": {"type": "array", "items": {"$ref": "#/components/schemas/MissionResource"}}
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["workspace_id", "canEdit", "missions"],
+                      "properties": {
+                        "workspace_id": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+                        "canEdit": {"type": "boolean"},
+                        "missions": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["id", "status", "goal", "updated_at"],
+                            "properties": {
+                              "id": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+                              "status": {"enum": ["draft", "approved", "active", "paused", "completed"]},
+                              "goal": {"type": "string"},
+                              "updated_at": {"type": "integer"}
+                            }
+                          },
+                          "maxItems": 100
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed or invalid input or missing workspace context.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          },
+          "401": {
+            "description": "Authentication required.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          },
+          "403": {
+            "description": "Role, session, scope or request policy denied.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "query",
+            "schema": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+            "description": "Optional mission ID.",
+            "required": false
+          },
+          {
+            "name": "decisions",
+            "in": "query",
+            "schema": {"enum": ["1"]},
+            "description": "Return summaries without resources. The id parameter is validated but ignored in this mode.",
+            "required": false
+          }
+        ]
+      },
+      "post": {
+        "tags": ["Tasks"],
+        "operationId": "changeWorkspaceMission",
+        "summary": "Mission state change",
+        "description": "Requires a human user session in the current workspace. Agent identities and API keys are denied. Operator or higher. Match workspace, version and revision. Use the returned active project and visible agent IDs and names. Duplicate draft requests conflict. Edit or approve drafts, edit or start approved plans, pause, advance or recover active plans, and resume or edit paused plans. Only the project can change after tasks exist. Ready work enters backlog. Approval does not authorize dispatch.",
+        "security": [{"sessionCookie": []}, {"legacySessionCookie": []}],
+        "responses": {
+          "200": {
+            "description": "Successful mission state change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["mission"],
+                  "properties": {"mission": {"$ref": "#/components/schemas/WorkspaceMission"}}
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed or invalid input or missing workspace context.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          },
+          "401": {
+            "description": "Authentication required.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          },
+          "403": {
+            "description": "Role, session, scope or request policy denied.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          },
+          "409": {
+            "description": "Stale state, conflicting request or unavailable action. Refresh before retrying.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          },
+          "500": {
+            "description": "Storage or operation failed. Refresh to confirm the saved state.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["workspace_id", "command"],
+                "properties": {
+                  "workspace_id": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+                  "command": {"$ref": "#/components/schemas/MissionCommand"}
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/local-providers": {
+      "get": {
+        "tags": ["Connections"],
+        "operationId": "getLocalProviderState",
+        "summary": "Local provider access",
+        "description": "The proxy rejects missing credentials with 401. The handler rejects absent or invalid host sessions with 403. Requires the configured HTTPS host and an approved secure session in its shared workspace with matching tenant. Set MC_LOCAL_PROVIDER_HOST, MC_LOCAL_PROVIDER_ACCOUNT, MC_LOCAL_PROVIDER_ORIGIN and MC_LOCAL_PROVIDER_WORKSPACE. Reads without scanning. Admins see inventory and all scoped grants. Others see only their own session. An active grant reveals task status and, with MC_LOCAL_PROVIDER_RECEIPTS=1, a matching receipt when available.",
+        "security": [{"sessionCookie": []}],
+        "responses": {
+          "200": {
+            "description": "Successful local provider access.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LocalProviderState"}}}
+          },
+          "401": {
+            "description": "Authentication required.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          },
+          "403": {
+            "description": "Role, session, scope or request policy denied.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          }
+        },
+        "parameters": [
+          {
+            "name": "Sec-Fetch-Site",
+            "in": "header",
+            "schema": {"enum": ["same-origin"]},
+            "description": "Required browser request context.",
+            "required": true
+          }
+        ]
+      },
+      "post": {
+        "tags": ["Connections"],
+        "operationId": "changeLocalProviderAccess",
+        "summary": "Local provider action",
+        "description": "The proxy rejects missing credentials with 401. The handler rejects absent or invalid host sessions with 403. Requires the configured HTTPS host and an approved secure session in its shared workspace with matching tenant. Set MC_LOCAL_PROVIDER_HOST, MC_LOCAL_PROVIDER_ACCOUNT, MC_LOCAL_PROVIDER_ORIGIN and MC_LOCAL_PROVIDER_WORKSPACE. Use exactly application/json without parameters, at most 2048 bytes. Request one task per session. A different administrator user and session must confirm within five minutes for one hour of access. The requester or an administrator can revoke. These actions return grant state. Scan and preview require admin access, matching host and account and scanning enabled (MC_DISABLE_RUNTIME_SCAN). Preview requires a listed model, a listed effort for Codex and null effort otherwise. These actions return provider evidence without saving or dispatching a route. Disabled scanning returns 403. Unavailable grants, changed host settings or unsupported routes return 409.",
+        "security": [{"sessionCookie": []}],
+        "responses": {
+          "200": {
+            "description": "Successful local provider action.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {"$ref": "#/components/schemas/LocalProviderState"},
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["admin", "host", "account", "providers"],
+                      "properties": {
+                        "admin": {"const": true},
+                        "host": {"type": "string"},
+                        "account": {"type": "string"},
+                        "providers": {"type": "array", "items": {"$ref": "#/components/schemas/RuntimeEvidence"}}
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["admin", "host", "account", "providers", "route"],
+                      "properties": {
+                        "admin": {"const": true},
+                        "host": {"type": "string"},
+                        "account": {"type": "string"},
+                        "providers": {"type": "array", "items": {"$ref": "#/components/schemas/RuntimeEvidence"}},
+                        "route": {"$ref": "#/components/schemas/LocalProviderPreview"}
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed or invalid input or missing workspace context.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          },
+          "401": {
+            "description": "Authentication required.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          },
+          "403": {
+            "description": "Role, session, scope or request policy denied.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          },
+          "409": {
+            "description": "Stale state, conflicting request or unavailable action. Refresh before retrying.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          },
+          "429": {
+            "description": "Request limit exceeded.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScopedOperationError"}}}
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LocalProviderAction"}}}
+        },
+        "parameters": [
+          {
+            "name": "Sec-Fetch-Site",
+            "in": "header",
+            "schema": {"enum": ["same-origin"]},
+            "description": "Required browser request context.",
+            "required": true
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "schema": {"type": "string", "format": "uri"},
+            "description": "Exact configured HTTPS origin.",
+            "required": true
+          }
+        ]
+      }
+    },
+    "/api/activities/replay": {
+      "get": {
+        "tags": ["Monitoring"],
+        "summary": "Read task or mission receipts in chronological order",
+        "description": "Supply exactly one task or mission ID. Requires a human viewer session in the active workspace. Returns up to 100 records. Mission replay requires Mission Mode. Does not reconcile or execute work.",
+        "operationId": "getActivityReplay",
+        "security": [{ "sessionCookie": [] }],
+        "parameters": [
+          { "name": "task", "in": "query", "schema": { "type": "integer", "minimum": 1 } },
+          { "name": "mission", "in": "query", "schema": { "type": "integer", "minimum": 1 } },
+          { "name": "offset", "in": "query", "schema": { "type": "integer", "minimum": 0, "default": 0 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Workspace-scoped evidence with current manual holds separate from historical events",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "kind": { "enum": ["task", "mission"] },
+                    "id": { "type": "integer" },
+                    "title": { "type": "string" },
+                    "holds": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": { "type": "integer" },
+                          "state": { "enum": ["unconfirmed", "confirmed_late"] }
+                        }
+                      }
+                    },
+                    "hasMore": { "type": "boolean" },
+                    "entries": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "source": { "enum": ["activity", "review", "run", "usage", "mission", "membership"] },
+                          "id": { "type": "string" },
+                          "taskId": { "type": ["integer", "null"] },
+                          "at": { "type": ["number", "null"], "description": "Unix milliseconds" },
+                          "actor": { "type": ["string", "null"] },
+                          "decision": { "type": "string" },
+                          "route": { "type": ["string", "null"] },
+                          "changes": { "type": "array", "items": { "type": "string" } },
+                          "costUsd": { "type": ["number", "null"], "description": "Per-source cost. Run and usage values can overlap." },
+                          "uncertainty": { "type": ["string", "null"] }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "Invalid scope or pagination" },
+          "401": { "description": "Authentication required" },
+          "403": { "description": "Human viewer session required" },
+          "404": { "description": "Replay unavailable in this workspace" },
+          "500": { "description": "Replay read failed" }
+        }
+      }
+    },
     "/api/activities": {
       "get": {
         "tags": [
@@ -1174,6 +1736,30 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           }
+        }
+      }
+    },
+    "/api/agents/{id}/dispatch-preview": {
+      "post": {
+        "summary": "Preview a shared workspace agent's assigned task route without dispatch",
+        "tags": ["Agents"],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "taskId": { "type": "integer", "minimum": 1 },
+            "primary": { "type": "string", "maxLength": 200 },
+            "dispatchModel": { "type": "string", "maxLength": 200 },
+            "dispatchRuntime": { "type": "string", "enum": ["auto", "openclaw", "direct", "codex"] },
+            "dispatchEffort": { "type": "string", "enum": ["", "low", "medium", "high"] }
+          }
+        } } } },
+        "responses": {
+          "200": { "description": "Resolved route or blocked reason" },
+          "400": { "description": "Invalid draft" },
+          "403": { "description": "Operator access in a shared workspace required" },
+          "404": { "description": "Agent or assigned task unavailable" },
+          "422": { "description": "Invalid agent configuration" }
         }
       }
     },
@@ -2789,6 +3375,26 @@
             "$ref": "#/components/responses/Unauthorized"
           }
         }
+      }
+    },
+    "/api/chat/threads": {
+      "get": {
+        "tags": ["Chat"],
+        "summary": "List scoped inbox or replay a thread by cursor",
+        "operationId": "readChatThreads",
+        "parameters": [
+          {"in":"query","name":"thread","schema":{"type":"integer"}},
+          {"in":"query","name":"before","schema":{"type":"integer"}},
+          {"in":"query","name":"after","schema":{"type":"integer"}}
+        ],
+        "responses": {"200":{"description":"Member inbox and chronological message page"}}
+      },
+      "post": {
+        "tags": ["Chat"],
+        "summary": "Open, send, acknowledge, approve, deny or safely retry a turn",
+        "operationId": "updateChatThread",
+        "requestBody": {"required":true,"content":{"application/json":{"schema":{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["open","send","read","approve","deny","retry"]}}}}}},
+        "responses": {"200":{"description":"Recorded action"},"403":{"description":"Membership or state denied"}}
       }
     },
     "/api/chat/messages": {
@@ -5661,11 +6267,14 @@
               "schema": {
                 "type": "object",
                 "required": [
-                  "task_id",
+                  "taskId",
+                  "notes",
                   "status"
                 ],
                 "properties": {
-                  "task_id": {
+                  "decision": { "$ref": "#/components/schemas/TaskDecision" },
+                  "reviewer": { "type": "string", "default": "aegis" },
+                  "taskId": {
                     "type": "integer"
                   },
                   "status": {
@@ -5685,7 +6294,10 @@
         },
         "responses": {
           "200": {
-            "description": "Review submitted"
+            "description": "Review submitted or replayed. A new decision returns a receipt with actor, decided_at and review_id."
+          },
+          "409": {
+            "description": "The task changed, is on hold, or the decision ID conflicts"
           }
         }
       }
@@ -7851,6 +8463,12 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "decision": { "$ref": "#/components/schemas/TaskDecision" },
+                  "retry": {
+                    "type": "boolean",
+                    "enum": [true],
+                    "description": "Send alone or with a decision snapshot to requeue a failed task with an assignee, reset attempts and clear its error."
+                  },
                   "title": {
                     "type": "string"
                   },
@@ -7910,6 +8528,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "The task is no longer eligible for retry"
           },
           "429": {
             "$ref": "#/components/responses/RateLimited"
@@ -10478,6 +11099,44 @@
         }
       }
     },
+    "/api/performance": {
+      "get": {
+        "tags": ["Tasks"],
+        "summary": "Compare completed tasks in a workspace creation window",
+        "operationId": "getPerformance",
+        "parameters": [
+          { "name": "days", "in": "query", "schema": { "type": "integer", "enum": [1, 7, 30], "default": 7 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Workspace totals, recorded outcomes, receipt coverage and advisory model evidence",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "start": { "type": "integer" },
+                    "now": { "type": "integer" },
+                    "total": { "type": "integer" },
+                    "completed": { "type": "integer" },
+                    "ambiguous": { "type": "integer" },
+                    "attributed": { "type": "integer" },
+                    "metrics": { "type": "object" },
+                    "providers": { "type": "array", "items": { "type": "object" } },
+                    "agents": { "type": "array", "items": { "type": "object" } }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "Invalid window or workspace" },
+          "401": { "description": "Authentication required" },
+          "403": { "description": "Workspace-wide access required" },
+          "429": { "description": "Rate limit exceeded" },
+          "500": { "description": "Performance data unavailable" }
+        }
+      }
+    },
     "/api/tasks/outcomes": {
       "get": {
         "tags": [
@@ -11808,6 +12467,7 @@
   },
   "components": {
     "securitySchemes": {
+      "legacySessionCookie": {"type": "apiKey", "name": "mc-session", "in": "cookie"},
       "sessionCookie": {
         "type": "apiKey",
         "in": "cookie",
@@ -11820,6 +12480,650 @@
       }
     },
     "schemas": {
+      "ScopedOperationError": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["error"],
+        "properties": {"error": {"type": "string"}, "details": {"type": "array", "items": {"type": "string"}}}
+      },
+      "ExtensionRelease": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["schemaVersion", "id", "publisher", "version", "digest", "capability", "adapter"],
+        "properties": {
+          "schemaVersion": {"const": 1},
+          "id": {"enum": ["agent-security", "payments"]},
+          "publisher": {"enum": ["mission-control"]},
+          "version": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$"},
+          "digest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+          "capability": {"enum": ["security.reports.read", "payments.preview"]},
+          "adapter": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operation", "role", "onDisable"],
+            "properties": {
+              "operation": {"enum": ["read-local-report", "preview-offline"]},
+              "role": {"enum": ["admin"]},
+              "onDisable": {"enum": ["retain", "revoke"]}
+            }
+          }
+        }
+      },
+      "WorkspaceExtension": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "latest", "alternatives", "revision", "enabled", "granted"],
+        "properties": {
+          "id": {"enum": ["agent-security", "payments"]},
+          "latest": {"$ref": "#/components/schemas/ExtensionRelease"},
+          "alternatives": {"type": "array", "items": {"$ref": "#/components/schemas/ExtensionRelease"}},
+          "current": {"$ref": "#/components/schemas/ExtensionRelease"},
+          "previous": {"$ref": "#/components/schemas/ExtensionRelease"},
+          "revision": {"type": "integer", "minimum": 0},
+          "enabled": {"type": "boolean"},
+          "granted": {"type": "boolean"},
+          "pinnedDigest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+          "publisher": {"enum": ["mission-control"]}
+        }
+      },
+      "ExtensionSettings": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["workspaceId", "paymentsPreview", "items", "events"],
+        "properties": {
+          "workspaceId": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+          "paymentsPreview": {
+            "type": "boolean",
+            "description": "MC_PAYMENTS_PREVIEW=1 on the server. Payments also requires an enabled payments.preview grant."
+          },
+          "items": {"type": "array", "items": {"$ref": "#/components/schemas/WorkspaceExtension"}},
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "actor_id", "extension_id", "action", "created_at", "digest", "capability"],
+              "properties": {
+                "id": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+                "actor_id": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+                "extension_id": {"enum": ["agent-security", "payments"]},
+                "action": {"type": "string"},
+                "created_at": {"type": "integer"},
+                "digest": {"anyOf": [{"type": "string", "pattern": "^[a-f0-9]{64}$"}, {"type": "null"}]},
+                "capability": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+              }
+            },
+            "maxItems": 50
+          }
+        }
+      },
+      "ExtensionChange": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "workspaceId", "id", "revision", "publisher", "digest"],
+            "properties": {
+              "action": {"enum": ["pin", "disable", "revoke", "rollback"]},
+              "workspaceId": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+              "id": {"enum": ["agent-security", "payments"]},
+              "revision": {"type": "integer", "minimum": 0},
+              "publisher": {"enum": ["mission-control"]},
+              "digest": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "grant", "workspaceId", "id", "revision", "publisher", "digest"],
+            "properties": {
+              "action": {"const": "enable"},
+              "grant": {"enum": ["security.reports.read"]},
+              "workspaceId": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+              "id": {"enum": ["agent-security"]},
+              "revision": {"type": "integer", "minimum": 0},
+              "publisher": {"enum": ["mission-control"]},
+              "digest": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "grant", "workspaceId", "id", "revision", "publisher", "digest"],
+            "properties": {
+              "action": {"const": "enable"},
+              "grant": {"enum": ["payments.preview"]},
+              "workspaceId": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+              "id": {"enum": ["payments"]},
+              "revision": {"type": "integer", "minimum": 0},
+              "publisher": {"enum": ["mission-control"]},
+              "digest": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+            }
+          }
+        ]
+      },
+      "ProjectKnowledgeEntry": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "version",
+          "projectId",
+          "title",
+          "kind",
+          "body",
+          "source",
+          "author",
+          "createdAt",
+          "reviewedBy",
+          "reviewedAt"
+        ],
+        "properties": {
+          "id": {"type": "string", "format": "uuid"},
+          "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+          "projectId": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+          "title": {"type": "string"},
+          "kind": {"enum": ["decision", "guidance"]},
+          "body": {"type": "string"},
+          "source": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+          "author": {"type": "string"},
+          "createdAt": {"type": "integer"},
+          "reviewedBy": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+          "reviewedAt": {"anyOf": [{"type": "integer"}, {"type": "null"}]}
+        }
+      },
+      "ProjectKnowledgeCommand": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "projectId", "title", "kind", "body"],
+            "properties": {
+              "action": {"enum": ["create"]},
+              "projectId": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+              "title": {"type": "string", "minLength": 1, "maxLength": 140},
+              "kind": {"enum": ["decision", "guidance"]},
+              "body": {"type": "string", "minLength": 1, "maxLength": 4000},
+              "source": {"anyOf": [{"type": "string", "maxLength": 500}, {"type": "null"}]}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "projectId", "id", "version", "title", "kind", "body"],
+            "properties": {
+              "action": {"enum": ["edit"]},
+              "projectId": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+              "id": {"type": "string", "format": "uuid"},
+              "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+              "title": {"type": "string", "minLength": 1, "maxLength": 140},
+              "kind": {"enum": ["decision", "guidance"]},
+              "body": {"type": "string", "minLength": 1, "maxLength": 4000},
+              "source": {"anyOf": [{"type": "string", "maxLength": 500}, {"type": "null"}]}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "projectId", "id", "version"],
+            "properties": {
+              "action": {"enum": ["review", "delete"]},
+              "projectId": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+              "id": {"type": "string", "format": "uuid"},
+              "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "projectId", "selection"],
+            "properties": {
+              "action": {"const": "handoff"},
+              "projectId": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+              "selection": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["id", "version"],
+                  "properties": {
+                    "id": {"type": "string", "format": "uuid"},
+                    "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+                  }
+                },
+                "minItems": 1,
+                "maxItems": 5,
+                "uniqueItems": true
+              }
+            }
+          }
+        ]
+      },
+      "MissionResource": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name"],
+        "properties": {
+          "id": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+          "name": {"type": "string", "minLength": 1}
+        }
+      },
+      "MissionPlan": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["goal", "project", "budgetUsd", "steps"],
+        "properties": {
+          "goal": {"type": "string", "minLength": 1, "maxLength": 500},
+          "project": {"$ref": "#/components/schemas/MissionResource"},
+          "budgetUsd": {"anyOf": [{"type": "number", "minimum": 0, "maximum": 1000000000}, {"type": "null"}]},
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["title", "agent", "after"],
+              "properties": {
+                "title": {"type": "string", "minLength": 1, "maxLength": 500},
+                "agent": {"anyOf": [{"$ref": "#/components/schemas/MissionResource"}, {"type": "null"}]},
+                "after": {
+                  "type": "array",
+                  "items": {"type": "integer", "minimum": 0},
+                  "maxItems": 19,
+                  "uniqueItems": true,
+                  "description": "Zero-based indices of earlier steps only."
+                }
+              }
+            },
+            "minItems": 1,
+            "maxItems": 20
+          }
+        }
+      },
+      "WorkspaceMission": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "status",
+          "goal",
+          "updated_at",
+          "version",
+          "revision",
+          "plan",
+          "tasks",
+          "approved_by",
+          "approved_at",
+          "completed",
+          "total"
+        ],
+        "properties": {
+          "id": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+          "status": {"enum": ["draft", "approved", "active", "paused", "completed"]},
+          "goal": {"type": "string"},
+          "updated_at": {"type": "integer"},
+          "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+          "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+          "plan": {"$ref": "#/components/schemas/MissionPlan"},
+          "tasks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["step_index", "task_id", "status", "assigned_to"],
+              "properties": {
+                "step_index": {"type": "integer", "minimum": 0},
+                "task_id": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+                "status": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                "assigned_to": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+              }
+            }
+          },
+          "approved_by": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+          "approved_at": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+          "completed": {"type": "integer", "minimum": 0},
+          "total": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+        }
+      },
+      "MissionCommand": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "requestId", "plan"],
+            "properties": {
+              "action": {"const": "create"},
+              "requestId": {"type": "string", "pattern": "^[a-f0-9]{32}$"},
+              "plan": {"$ref": "#/components/schemas/MissionPlan"}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "id", "version", "revision", "plan"],
+            "properties": {
+              "action": {"const": "edit"},
+              "id": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+              "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+              "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+              "plan": {"$ref": "#/components/schemas/MissionPlan"}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "id", "version", "revision", "taskId"],
+            "properties": {
+              "action": {"const": "recover"},
+              "id": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+              "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+              "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+              "taskId": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "id", "version", "revision"],
+            "properties": {
+              "action": {"enum": ["approve", "start", "pause", "resume", "advance"]},
+              "id": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+              "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+              "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+            }
+          }
+        ]
+      },
+      "RuntimeEvidence": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "provider",
+          "name",
+          "models",
+          "efforts",
+          "supported",
+          "installed",
+          "authenticated",
+          "reachable",
+          "authorized",
+          "checkedAt",
+          "reason"
+        ],
+        "properties": {
+          "provider": {"enum": ["claude", "codex", "opencode", "hermes", "openclaw", "local"]},
+          "name": {"type": "string"},
+          "models": {"type": "array", "items": {"type": "string"}},
+          "efforts": {"type": "array", "items": {"type": "string"}},
+          "supported": {"type": "boolean"},
+          "installed": {"anyOf": [{"type": "boolean"}, {"type": "null"}]},
+          "authenticated": {"anyOf": [{"type": "boolean"}, {"type": "null"}]},
+          "reachable": {"anyOf": [{"type": "boolean"}, {"type": "null"}]},
+          "authorized": {"const": false},
+          "checkedAt": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+          "reason": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+        }
+      },
+      "LocalProviderState": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "host",
+              "devices",
+              "code",
+              "snapshot",
+              "receipt",
+              "checkedAt",
+              "admin",
+              "account",
+              "inventory",
+              "scanDisabled",
+              "held",
+              "registrations"
+            ],
+            "properties": {
+              "host": {"type": "string"},
+              "devices": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["id", "task", "expires", "mine", "pending", "canConfirm", "username"],
+                  "properties": {
+                    "id": {"type": "string", "format": "uuid"},
+                    "task": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+                    "expires": {"type": "integer", "description": "Unix milliseconds."},
+                    "mine": {"enum": [0, 1]},
+                    "pending": {"enum": [0, 1]},
+                    "canConfirm": {"enum": [0, 1]},
+                    "username": {"type": "string"}
+                  }
+                }
+              },
+              "code": {"anyOf": [{"type": "string", "pattern": "^[a-f0-9]{16}$"}, {"type": "null"}]},
+              "snapshot": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["id", "status", "updated_at"],
+                    "properties": {
+                      "id": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+                      "status": {"type": "string"},
+                      "updated_at": {"type": "integer"}
+                    }
+                  },
+                  {"type": "null"}
+                ]
+              },
+              "receipt": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["state", "updated_at"],
+                    "properties": {
+                      "state": {"enum": ["unconfirmed", "accepted", "succeeded", "failed", "cancelled"]},
+                      "updated_at": {"type": "integer"}
+                    }
+                  },
+                  {"type": "null"}
+                ]
+              },
+              "checkedAt": {"type": "integer", "description": "Unix milliseconds."},
+              "admin": {"const": true},
+              "account": {"type": "string"},
+              "inventory": {"type": "array", "items": {"$ref": "#/components/schemas/RuntimeEvidence"}},
+              "scanDisabled": {"type": "boolean"},
+              "held": {"type": "integer", "minimum": 0},
+              "registrations": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["provider", "count"],
+                  "properties": {"provider": {"type": "string"}, "count": {"type": "integer", "minimum": 0}}
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["host", "devices", "code", "snapshot", "receipt", "checkedAt", "admin", "account"],
+            "properties": {
+              "host": {"type": "string"},
+              "devices": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["id", "task", "expires", "mine", "pending", "canConfirm", "username"],
+                  "properties": {
+                    "id": {"type": "string", "format": "uuid"},
+                    "task": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+                    "expires": {"type": "integer", "description": "Unix milliseconds."},
+                    "mine": {"enum": [0, 1]},
+                    "pending": {"enum": [0, 1]},
+                    "canConfirm": {"enum": [0, 1]},
+                    "username": {"type": "string"}
+                  }
+                }
+              },
+              "code": {"anyOf": [{"type": "string", "pattern": "^[a-f0-9]{16}$"}, {"type": "null"}]},
+              "snapshot": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["id", "status", "updated_at"],
+                    "properties": {
+                      "id": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+                      "status": {"type": "string"},
+                      "updated_at": {"type": "integer"}
+                    }
+                  },
+                  {"type": "null"}
+                ]
+              },
+              "receipt": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["state", "updated_at"],
+                    "properties": {
+                      "state": {"enum": ["unconfirmed", "accepted", "succeeded", "failed", "cancelled"]},
+                      "updated_at": {"type": "integer"}
+                    }
+                  },
+                  {"type": "null"}
+                ]
+              },
+              "checkedAt": {"type": "integer", "description": "Unix milliseconds."},
+              "admin": {"const": false},
+              "account": {"type": "null"}
+            }
+          }
+        ]
+      },
+      "LocalProviderPreview": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["runtime_type", "config"],
+            "properties": {
+              "runtime_type": {"enum": ["custom"]},
+              "config": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["dispatchModel", "dispatchRuntime"],
+                "properties": {"dispatchModel": {"type": "string"}, "dispatchRuntime": {"enum": ["direct"]}}
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["runtime_type", "config"],
+            "properties": {
+              "runtime_type": {"enum": ["openclaw"]},
+              "config": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["dispatchModel", "dispatchRuntime"],
+                "properties": {"dispatchModel": {"type": "string"}, "dispatchRuntime": {"enum": ["openclaw"]}}
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["runtime_type", "config"],
+            "properties": {
+              "runtime_type": {"enum": ["claude"]},
+              "config": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["dispatchModel"],
+                "properties": {"dispatchModel": {"type": "string"}}
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["runtime_type", "config"],
+            "properties": {
+              "runtime_type": {"enum": ["codex"]},
+              "config": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["dispatchModel", "dispatchRuntime", "dispatchEffort"],
+                "properties": {
+                  "dispatchModel": {"type": "string"},
+                  "dispatchRuntime": {"enum": ["codex"]},
+                  "dispatchEffort": {"type": "string"}
+                }
+              }
+            }
+          }
+        ]
+      },
+      "LocalProviderAction": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "task"],
+            "properties": {
+              "action": {"const": "request"},
+              "task": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "id", "code"],
+            "properties": {
+              "action": {"const": "confirm"},
+              "id": {"type": "string", "format": "uuid"},
+              "code": {"type": "string", "pattern": "^[a-f0-9]{16}$"}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "id"],
+            "properties": {"action": {"const": "revoke"}, "id": {"type": "string", "format": "uuid"}}
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "host", "account"],
+            "properties": {
+              "action": {"const": "scan"},
+              "host": {"type": "string", "maxLength": 64},
+              "account": {"type": "string", "maxLength": 64}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "host", "account", "provider", "model", "effort"],
+            "properties": {
+              "action": {"const": "preview"},
+              "host": {"type": "string", "maxLength": 64},
+              "account": {"type": "string", "maxLength": 64},
+              "provider": {"enum": ["claude", "codex", "opencode", "hermes", "openclaw", "local"]},
+              "model": {"type": "string", "minLength": 1, "maxLength": 128},
+              "effort": {"anyOf": [{"type": "string", "maxLength": 16}, {"type": "null"}]}
+            }
+          }
+        ]
+      },
       "Error": {
         "type": "object",
         "required": [
@@ -11931,6 +13235,19 @@
               }
             }
           }
+        }
+      },
+      "TaskDecision": {
+        "type": "object",
+        "description": "Optional snapshot for retries and reviews. Reuse the same UUID and body to recover an uncertain result. Copy claim and revision from metadata.dispatch_claim and metadata.decision_revision, using null when absent.",
+        "required": ["id", "status", "updated_at", "assigned_to", "claim"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "status": { "type": "string" },
+          "updated_at": { "type": "integer" },
+          "assigned_to": { "type": ["string", "null"] },
+          "claim": { "type": ["string", "null"] },
+          "revision": { "type": ["string", "null"] }
         }
       },
       "Task": {

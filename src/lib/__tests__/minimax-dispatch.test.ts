@@ -15,7 +15,7 @@ vi.mock('../db', () => ({
         workspace_id: 1, agent_name: 'test-agent', agent_id: 1,
         agent_config: JSON.stringify({ dispatchModel: state.dispatchModel }),
       }] : [],
-      get: () => sql.includes('soul_content') ? { soul_content: 'Test system prompt' } : undefined,
+      get: () => sql.includes('SELECT t.metadata FROM tasks t') ? { metadata: '{}' } : sql.includes('soul_content') ? { soul_content: 'Test system prompt' } : undefined,
       run: state.run,
     }),
   }),

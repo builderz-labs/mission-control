@@ -5,14 +5,8 @@ import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
 import { apiFetch, ApiError } from '@/lib/api-client'
 import { PipelineTab } from './pipeline-tab'
-
-interface Agent {
-  id: number
-  name: string
-  role: string
-  status: string
-  session_key?: string
-}
+import { ReportedStatus, reportedStatus } from './agent-connection'
+import { useAgentRows, useAgentScope } from './agent-scope'
 
 interface WorkflowTemplate {
   id: number
@@ -60,13 +54,21 @@ function isOrchestrationNetworkFailure(error: unknown): boolean {
 }
 
 export function OrchestrationBar() {
+  return <ScopedOrchestrationBar key={useAgentScope()} />
+}
+
+function ScopedOrchestrationBar() {
   const t = useTranslations('orchestration')
-  const [agents, setAgents] = useState<Agent[]>([])
+  const notifications = useTranslations('notifications')
+  const detail = useTranslations('agentDetail')
+  // The squad owns list refreshes. Hidden records never become command targets.
+  const agents = useAgentRows().agents.filter(agent => !agent.hidden)
   const [templates, setTemplates] = useState<WorkflowTemplate[]>([])
   const [activeTab, setActiveTab] = useState<'command' | 'templates' | 'pipelines' | 'fleet'>('command')
 
   // Command state
   const [selectedAgent, setSelectedAgent] = useState('')
+  const target = agents.find(agent => agent.name === selectedAgent && agent.session_key?.trim())
   const [message, setMessage] = useState('')
   const [sending, setSending] = useState(false)
   const [commandResult, setCommandResult] = useState<{ ok: boolean; text: string } | null>(null)
@@ -81,12 +83,8 @@ export function OrchestrationBar() {
   const [spawning, setSpawning] = useState<number | null>(null)
 
   const fetchData = useCallback(async () => {
-    const [agentRes, templateRes] = await Promise.all([
-      apiFetch<{ agents?: Agent[] }>('/api/agents').catch(() => ({ agents: [] })),
-      apiFetch<{ templates?: WorkflowTemplate[] }>('/api/workflows')
-        .catch(() => ({ templates: [] })),
-    ])
-    setAgents(agentRes.agents || [])
+    const templateRes = await apiFetch<{ templates?: WorkflowTemplate[] }>('/api/workflows')
+      .catch(() => ({ templates: [] }))
     setTemplates(templateRes.templates || [])
   }, [])
 
@@ -102,7 +100,7 @@ export function OrchestrationBar() {
 
   // Send message to agent
   const sendCommand = async () => {
-    if (!selectedAgent || !message.trim()) return
+    if (sending || !target || !message.trim()) return
     setSending(true)
     setCommandResult(null)
 
@@ -246,76 +244,90 @@ export function OrchestrationBar() {
   }
 
   // Fleet metrics
-  const onlineCount = agents.filter(a => a.status === 'idle' || a.status === 'busy').length
+  const idleCount = agents.filter(a => a.status === 'idle').length
   const busyCount = agents.filter(a => a.status === 'busy').length
   const errorCount = agents.filter(a => a.status === 'error').length
 
   return (
-    <div className="border-b border-border bg-card/50">
+    <details className="min-w-0 max-w-full wrap-anywhere border-b border-border bg-card/50">
+      <summary className="cursor-pointer min-h-[44px] px-2 sm:px-4 py-2 text-xs sm:text-sm font-medium text-foreground focus-visible:ring-2 focus-visible:ring-ring ring-inset">
+        {t('tabCommand')} · {detail('toolsTab')}
+        {commandResult && (
+          <span role="status" className="ml-2 text-xs font-normal">
+            {commandResult.text}
+          </span>
+        )}
+      </summary>
       {/* Tab bar */}
-      <div className="flex items-center gap-1 px-4 pt-2">
+      <div className="flex flex-wrap items-center gap-1 px-2 sm:px-4 pt-2">
         {(['command', 'templates', 'pipelines', 'fleet'] as const).map(tab => (
           <Button
             key={tab}
+            aria-pressed={activeTab === tab}
             onClick={() => setActiveTab(tab)}
             variant="ghost"
             size="sm"
-            className={`rounded-t-md rounded-b-none ${
+            className={`max-w-full h-auto min-h-[44px] px-1 py-1 sm:min-h-8 sm:px-3 sm:py-0 whitespace-normal text-foreground ${
               activeTab === tab
-                ? 'bg-secondary text-foreground border border-border border-b-transparent'
+                ? 'bg-secondary font-semibold underline underline-offset-4'
                 : ''
             }`}
           >
             {tab === 'command' ? t('tabCommand') : tab === 'templates' ? t('tabWorkflows') : tab === 'pipelines' ? t('tabPipelines') : t('tabFleet')}
             {tab === 'fleet' && (
-              <span className={`ml-1.5 text-2xs ${errorCount > 0 ? 'text-red-400' : 'text-green-400'}`}>
-                {onlineCount}/{agents.length}
+              <span className="text-2xs tabular-nums">
+                {agents.length}
               </span>
             )}
           </Button>
         ))}
-
-        {/* Result toast inline */}
-        {commandResult && (
-          <span className={`ml-auto text-xs ${commandResult.ok ? 'text-green-400' : 'text-red-400'}`}>
-            {commandResult.text}
-          </span>
-        )}
       </div>
 
       {/* Command Tab */}
       {activeTab === 'command' && (
-        <div className="p-4 pt-3">
-          <div className="flex gap-2">
-            <select
-              value={selectedAgent}
-              onChange={(e) => setSelectedAgent(e.target.value)}
-              className="h-9 px-2 rounded-md bg-secondary border border-border text-sm text-foreground min-w-[140px]"
-            >
-              <option value="">{t('selectAgent')}</option>
-              {agents.length === 0 && (
-                <option value="" disabled>{t('noAgentsRegistered')}</option>
-              )}
-              {agents.map(a => (
-                <option key={a.name} value={a.name} disabled={!a.session_key} title={!a.session_key ? 'Agent has no active session' : undefined}>
-                  {a.name} ({a.status}){!a.session_key ? ` — ${t('noSessionSuffix')}` : ''}
-                </option>
-              ))}
-            </select>
-            <input
-              value={message}
-              onChange={(e) => setMessage(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && sendCommand()}
-              placeholder={t('commandPlaceholder')}
-              className="flex-1 h-9 px-3 rounded-md bg-secondary border border-border text-sm text-foreground placeholder:text-muted-foreground"
-            />
+        <div className="p-3 sm:p-4 sm:pt-3">
+          <form
+            className="flex flex-col gap-3 sm:flex-row sm:items-end"
+            onSubmit={event => {
+              event.preventDefault()
+              void sendCommand()
+            }}
+          >
+            <label className="flex min-w-0 flex-col gap-1 text-xs font-medium text-foreground sm:w-48 sm:max-w-1/3">
+              {notifications('recipientLabel')}
+              <select
+                value={target?.name ?? ''}
+                onChange={event => setSelectedAgent(event.target.value)}
+                className="min-h-[44px] min-w-0 w-full rounded-md border border-muted-foreground bg-secondary px-2 py-1 text-sm text-foreground sm:h-9 sm:min-h-0 sm:py-0"
+              >
+                <option value="">{t('selectAgent')}</option>
+                {agents.length === 0 && (
+                  <option value="" disabled>{t('noAgentsRegistered')}</option>
+                )}
+                {agents.map(a => (
+                  <option key={a.name} value={a.name} disabled={!a.session_key?.trim()} title={!a.session_key?.trim() ? 'No session key configured' : undefined}>
+                    {a.name} ({reportedStatus(a.status)}){!a.session_key?.trim() ? ` — ${t('noSessionSuffix')}` : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex min-w-0 flex-col gap-1 text-xs font-medium text-foreground sm:flex-1">
+              {detail('message')}
+              <input
+                value={message}
+                onChange={event => setMessage(event.target.value)}
+                className="min-h-[44px] min-w-0 w-full rounded-md border border-muted-foreground bg-secondary px-2 py-1 text-sm text-foreground sm:h-9 sm:min-h-0 sm:py-0"
+              />
+            </label>
             <Button
-              onClick={sendCommand}
-              disabled={!selectedAgent || !message.trim() || sending}
+              type="submit"
+              className="h-auto min-h-[44px] py-1 sm:h-9 sm:min-h-0 sm:py-0"
+              aria-busy={sending}
+              disabled={!target || !message.trim() || sending}
             >
-              {sending ? '...' : t('send')}
+              {t('send')}
             </Button>
-          </div>
+          </form>
         </div>
       )}
 
@@ -563,7 +575,7 @@ export function OrchestrationBar() {
         <div className="p-4 pt-3">
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
             <FleetCard label={t('totalAgents')} value={agents.length} />
-            <FleetCard label={t('online')} value={onlineCount} color="green" />
+            <FleetCard label="Reported idle" value={idleCount} />
             <FleetCard label={t('busy')} value={busyCount} color="amber" />
             <FleetCard label={t('errors')} value={errorCount} color={errorCount > 0 ? 'red' : undefined} />
           </div>
@@ -572,23 +584,18 @@ export function OrchestrationBar() {
               {agents.map(a => (
                 <div
                   key={a.id}
-                  className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-secondary/50 text-xs"
-                  title={`${a.name} - ${a.role} - ${a.status}`}
+                  className="flex flex-wrap items-center gap-1.5 px-2 py-1 rounded-md bg-secondary/50 text-xs"
                 >
-                  <span className={`w-1.5 h-1.5 rounded-full ${
-                    a.status === 'busy' ? 'bg-amber-500' :
-                    a.status === 'idle' ? 'bg-green-500' :
-                    a.status === 'error' ? 'bg-red-500' : 'bg-gray-500'
-                  }`} />
                   <span className="text-foreground font-medium">{a.name}</span>
                   <span className="text-muted-foreground">{a.role}</span>
+                  <ReportedStatus status={a.status} compact />
                 </div>
               ))}
             </div>
           )}
         </div>
       )}
-    </div>
+    </details>
   )
 }
 

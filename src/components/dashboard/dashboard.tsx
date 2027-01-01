@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useRef } from 'react'
 import { apiFetch } from '@/lib/api-client'
 import { useMissionControl } from '@/store'
 import { useNavigateToPanel } from '@/lib/navigation'
@@ -8,12 +8,22 @@ import { useSmartPoll } from '@/lib/use-smart-poll'
 import { SignalPill, getLocalOsStatus, getProviderHealth, getMcHealth } from './widget-primitives'
 import { OnboardingChecklistWidget } from './widgets/onboarding-checklist-widget'
 import { EmptyStateLaunchpad } from './empty-state-launchpad'
+import { TaskDecisions } from './task-decisions'
 import { WidgetGrid } from './widget-grid'
 import type { DbStats, ClaudeStats, LogLike, DashboardData } from './widget-primitives'
 
 export function Dashboard() {
+  const { currentUser } = useMissionControl()
+  // Discard the previous workspace's summary while the new status read is pending.
+  const scope = JSON.stringify([currentUser?.tenant_id, currentUser?.workspace_id, currentUser?.id, currentUser?.role])
+  return <ScopedDashboard key={scope} />
+}
+
+function ScopedDashboard() {
   const {
     sessions,
+    currentUser,
+    activeProject,
     setSessions,
     connection,
     dashboardMode,
@@ -41,7 +51,8 @@ export function Dashboard() {
     : null
 
   const [systemStats, setSystemStats] = useState<any>(null)
-  const [dbStats, setDbStats] = useState<DbStats | null>(null)
+  const [snapshot, setSnapshot] = useState<{ db: DbStats; readAt: number } | null>(null)
+  const dbStats = snapshot?.db ?? null
   const [claudeStats, setClaudeStats] = useState<ClaudeStats | null>(null)
   const [githubStats, setGithubStats] = useState<any>(null)
   const [hermesCronJobCount, setHermesCronJobCount] = useState(0)
@@ -52,19 +63,26 @@ export function Dashboard() {
     github: true,
   })
 
+  const latestStatus = useRef(0)
   const loadDashboard = useCallback(async () => {
+    const statusRequest = ++latestStatus.current
     const requests: Promise<void>[] = []
 
     requests.push(
       apiFetch<any>('/api/status?action=dashboard')
         .then((data) => {
+          if (statusRequest !== latestStatus.current) return
           if (data && !data.error) {
             setSystemStats(data)
-            if (data.db) setDbStats(data.db)
           }
+          setSnapshot(data?.db && !data.error ? { db: data.db, readAt: Date.now() } : null)
         })
-        .catch(() => {})
-        .finally(() => setLoading(prev => ({ ...prev, system: false })))
+        .catch(() => {
+          if (statusRequest === latestStatus.current) setSnapshot(null)
+        })
+        .finally(() => {
+          if (statusRequest === latestStatus.current) setLoading(prev => ({ ...prev, system: false }))
+        })
     )
 
     requests.push(
@@ -252,14 +270,23 @@ export function Dashboard() {
     subscriptionPrice,
   }
 
+  const workspace = currentUser?.workspace_id
+  const project = activeProject?.id
+  const identity = JSON.stringify([currentUser?.tenant_id, workspace, currentUser?.id, currentUser?.role, project])
+
   return (
-    <div className="p-5 space-y-4">
+    <div className="min-w-0 p-3 sm:p-5 space-y-4">
+      {currentUser && workspace !== undefined && workspace > 0 && Number.isSafeInteger(workspace) && (!activeProject || (Number.isSafeInteger(project) && activeProject.id > 0))
+        ? <TaskDecisions workspaceReadAt={snapshot?.readAt} workspaceTasks={dbStats?.tasks} user={currentUser} key={identity} identity={identity} workspace={workspace} project={project} />
+        : <p role="status">Task scope unavailable.</p>}
       <OnboardingChecklistWidget />
-      <EmptyStateLaunchpad
-        agentCount={dbStats?.agents.total ?? agents.length}
-        taskCount={dbStats?.tasks.total ?? tasks.length}
-        onNavigate={navigateToPanel}
-      />
+      {dbStats && (dbStats.agents.total === 0 || dbStats.tasks.total === 0) && (
+        <EmptyStateLaunchpad
+          agentCount={dbStats.agents.total}
+          taskCount={dbStats.tasks.total}
+          onNavigate={navigateToPanel}
+        />
+      )}
       <WidgetGrid data={dashboardData} />
     </div>
   )

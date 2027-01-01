@@ -228,14 +228,15 @@ export async function pullFromGitHub(
 
         db.prepare(`
           UPDATE tasks
-          SET title = ?, description = ?, status = ?, priority = ?,
+          SET title = ?, description = ?, priority = ?,
+              status = CASE WHEN status = 'awaiting_owner' THEN status ELSE ? END,
               github_synced_at = ?, updated_at = ?
           WHERE id = ? AND workspace_id = ?
         `).run(
           issue.title,
           issue.body || '',
-          status,
           priority,
+          status,
           now, now,
           existingTask.id, workspaceId
         )

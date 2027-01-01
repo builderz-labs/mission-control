@@ -1,160 +1,29 @@
 'use client'
 
-import {
-  QuickAction,
-  SpawnActionIcon,
-  LogActionIcon,
-  TaskActionIcon,
-  MemoryActionIcon,
-  SessionIcon,
-  PipelineActionIcon,
-  type DashboardData,
-} from '../widget-primitives'
+import type { DashboardData } from '../widget-primitives'
 
-/** Pick contextual actions based on current fleet/task state */
-function getContextualActions(data: DashboardData): Array<{
-  label: string
-  desc: string
-  tab: string
-  icon: React.ReactNode
-  priority: number
-}> {
-  const {
-    isLocal,
-    activeSessions,
-    errorCount,
-    reviewCount,
-    runningTasks,
-    backlogCount,
-    agents,
-    dbStats,
-  } = data
-
-  const actions: Array<{
-    label: string
-    desc: string
-    tab: string
-    icon: React.ReactNode
-    priority: number
-  }> = []
-
-  const agentTotal = dbStats?.agents.total ?? agents.length
-
-  // High priority: errors need attention
-  if (errorCount > 0) {
-    actions.push({
-      label: 'Check Error Logs',
-      desc: `${errorCount} error${errorCount !== 1 ? 's' : ''} detected`,
-      tab: 'logs',
-      icon: <LogActionIcon />,
-      priority: 100,
-    })
+export function QuickActionsWidget({ data, visibleWidgets = [] }: { data: DashboardData; visibleWidgets?: string[] }) {
+  const { isLocal, errorCount, dbStats, navigateToPanel } = data
+  // Keep each destination available once, including in customized layouts.
+  const actions = []
+  if (!isLocal && dbStats?.agents.total === 0) {
+    actions.push({ tab: 'spawn', label: 'Create first agent' })
   }
-
-  // High priority: tasks waiting for review
-  if (reviewCount > 0) {
-    actions.push({
-      label: 'Review Pending Tasks',
-      desc: `${reviewCount} task${reviewCount !== 1 ? 's' : ''} awaiting review`,
-      tab: 'tasks',
-      icon: <TaskActionIcon />,
-      priority: 90,
-    })
+  if (!visibleWidgets.includes('fleet-status')) {
+    actions.push(isLocal ? { tab: 'sessions', label: 'Sessions' } : { tab: 'agents', label: 'Agents' })
   }
-
-  // Contextual: agents/sessions idle — suggest dispatching work
-  if (activeSessions === 0 && agentTotal > 0) {
-    actions.push({
-      label: 'Dispatch a Task',
-      desc: 'Agents are idle',
-      tab: 'tasks',
-      icon: <TaskActionIcon />,
-      priority: 70,
-    })
+  if (!errorCount || !visibleWidgets.includes('briefing-bar')) {
+    actions.push({ tab: 'logs', label: errorCount ? `View errors in Logs (${errorCount})` : 'View Logs' })
   }
-
-  // No agents at all — guide to setup
-  if (!isLocal && agentTotal === 0) {
-    actions.push({
-      label: 'Create First Agent',
-      desc: 'Set up your agent fleet',
-      tab: 'spawn',
-      icon: <SpawnActionIcon />,
-      priority: 80,
-    })
-  }
-
-  // Default navigation actions (always available, lower priority)
-  if (isLocal) {
-    actions.push({
-      label: 'Sessions',
-      desc: 'Claude + Codex + Hermes',
-      tab: 'sessions',
-      icon: <SessionIcon />,
-      priority: 30,
-    })
-  } else {
-    actions.push({
-      label: 'Agents',
-      desc: 'Fleet management',
-      tab: 'agents',
-      icon: <PipelineActionIcon />,
-      priority: 30,
-    })
-  }
-
-  actions.push({
-    label: 'View Logs',
-    desc: 'Realtime viewer',
-    tab: 'logs',
-    icon: <LogActionIcon />,
-    priority: 20,
-  })
-
-  actions.push({
-    label: 'Task Board',
-    desc: `${runningTasks} running · ${backlogCount} queued`,
-    tab: 'tasks',
-    icon: <TaskActionIcon />,
-    priority: 25,
-  })
-
-  actions.push({
-    label: 'Memory',
-    desc: 'Knowledge + recall',
-    tab: 'memory',
-    icon: <MemoryActionIcon />,
-    priority: 10,
-  })
-
-  // Sort by priority descending, deduplicate by key
-  const seen = new Set<string>()
-  return actions
-    .sort((a, b) => b.priority - a.priority)
-    .filter((a) => {
-      const key = `${a.tab}:${a.label}`
-      if (seen.has(key)) return false
-      seen.add(key)
-      return true
-    })
-    .slice(0, 5)
-}
-
-export function QuickActionsWidget({ data }: { data: DashboardData }) {
-  const { navigateToPanel } = data
-  const actions = getContextualActions(data)
+  actions.push({ tab: 'memory', label: 'Memory' })
 
   return (
-    <section className="grid grid-cols-2 lg:grid-cols-5 gap-2">
-      {actions.map((action) => (
-        <QuickAction
-          key={`${action.tab}-${action.label}`}
-          label={action.label}
-          desc={action.desc}
-          tab={action.tab}
-          icon={action.icon}
-          onNavigate={navigateToPanel}
-        />
+    <section aria-label="Quick actions" className="flex flex-wrap gap-x-4 text-sm">
+      {actions.map(({ tab, label }) => (
+        <button key={tab} type="button" className="min-h-11 underline focus-visible:outline-2"
+          onClick={() => navigateToPanel(tab)}>
+          {label}
+        </button>
       ))}
     </section>
   )

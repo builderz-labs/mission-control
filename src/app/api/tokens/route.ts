@@ -374,14 +374,16 @@ export async function GET(request: NextRequest) {
         modelStats[model] = calculateStats(records)
       }
 
-      const sessionGroups = filteredData.reduce((acc, record) => {
-        if (!acc[record.sessionId]) acc[record.sessionId] = []
-        acc[record.sessionId].push(record)
-        return acc
-      }, {} as Record<string, TokenUsageRecord[]>)
+      // Preserve newest-first usage order even for integer-like JSON keys.
+      const sessionGroups = new Map<string, TokenUsageRecord[]>()
+      for (const record of filteredData) {
+        const records = sessionGroups.get(record.sessionId)
+        if (records) records.push(record)
+        else sessionGroups.set(record.sessionId, [record])
+      }
 
-      const sessionStats: Record<string, TokenStats> = {}
-      for (const [sessionId, records] of Object.entries(sessionGroups)) {
+      const sessionStats: Record<string, TokenStats> = Object.create(null)
+      for (const [sessionId, records] of sessionGroups) {
         sessionStats[sessionId] = calculateStats(records)
       }
 
@@ -402,6 +404,7 @@ export async function GET(request: NextRequest) {
         summary: overallStats,
         models: modelStats,
         sessions: sessionStats,
+        sessionOrder: Array.from(sessionGroups.keys()),
         agents: agentStats,
         timeframe,
         recordCount: filteredData.length,

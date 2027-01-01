@@ -1,3 +1,4 @@
+import { prepareTaskDecision } from '@/lib/task-decision'
 import { NextRequest, NextResponse } from 'next/server';
 import { getDatabase, Task, db_helpers } from '@/lib/db';
 import { eventBus } from '@/lib/event-bus';
@@ -12,7 +13,7 @@ import { reconcileDeferredTaskCompletions } from '@/lib/task-dispatch';
 import { syncTaskOutbound } from '@/lib/github-sync-engine';
 import { removeTaskFromGnap } from '@/lib/gnap-sync';
 import { config } from '@/lib/config';
-import { requireAgentTaskAccess, requireWorkspaceId } from '@/lib/enforcement/workspace-scope';
+import { denyConfinedAgent, requireAgentTaskAccess, requireWorkspaceId } from '@/lib/enforcement/workspace-scope';
 
 function formatTicketRef(prefix?: string | null, num?: number | null): string | undefined {
   if (!prefix || typeof num !== 'number' || !Number.isFinite(num) || num <= 0) return undefined
@@ -159,9 +160,20 @@ export async function PUT(
     if (metadataDeny) return metadataDeny
     const reassignDeny = denyDispatchTaskReassignment(auth.user, assigned_to, currentTask)
     if (reassignDeny) return reassignDeny
+    if (currentTask.status === 'awaiting_owner' && requestedStatus && requestedStatus !== 'awaiting_owner') {
+      const deny = denyConfinedAgent(auth.user, 'resume tasks awaiting the owner')
+      if (deny) return deny
+    }
+    if (body.retry) {
+      if (Object.keys(body).some(key => key !== 'retry' && key !== 'decision')) {
+        return NextResponse.json({ error: 'Retry cannot be combined with task edits.' }, { status: 400 });
+      }
+    } else if (body.decision) {
+      return NextResponse.json({ error: 'A retry decision requires retry.' }, { status: 400 })
+    }
     const normalizedStatus = normalizeTaskUpdateStatus({
       currentStatus: currentTask.status,
-      requestedStatus,
+      requestedStatus: body.retry ? 'assigned' : requestedStatus,
       assignedTo: assigned_to,
       assignedToProvided: assigned_to !== undefined,
     })
@@ -256,6 +268,9 @@ export async function PUT(
       fieldsToUpdate.push('outcome = ?');
       updateParams.push(outcome);
     }
+    if (body.retry) {
+      fieldsToUpdate.push('dispatch_attempts = 0', 'error_message = NULL');
+    }
     if (error_message !== undefined) {
       fieldsToUpdate.push('error_message = ?');
       updateParams.push(error_message);
@@ -307,10 +322,28 @@ export async function PUT(
       UPDATE tasks 
       SET ${fieldsToUpdate.join(', ')}
       WHERE id = ? AND workspace_id = ?
+      ${body.retry ? "AND status = 'failed' AND assigned_to = ?" : ''}
     `);
-    
-    stmt.run(...updateParams);
-    
+    let receipt
+    if (body.retry) {
+      const result = db.transaction(() => {
+        const task = db.prepare('SELECT * FROM tasks WHERE id = ? AND workspace_id = ?').get(taskId, workspaceId) as Task | undefined
+        if (!task || task.assigned_to !== currentTask.assigned_to) return { error: 'Task changed before retry.', status: 409 }
+        const decision = prepareTaskDecision(db, task, auth.user, 'task_retry', body.decision, body)
+        if (!('record' in decision)) return decision
+        if (task.status !== 'failed' || !task.assigned_to?.trim()) {
+          return { error: 'Only failed tasks with an assignee can be retried.', status: 409 }
+        }
+        if (!stmt.run(...updateParams, task.assigned_to).changes) return { error: 'Task changed before retry.', status: 409 }
+        return { receipt: decision.record(), replayed: false }
+      }).immediate()
+      if ('error' in result) return NextResponse.json({ error: result.error }, { status: result.status })
+      if (result.replayed) return NextResponse.json({ task: mapTaskRow(currentTask), ...result })
+      receipt = result.receipt
+    } else {
+      stmt.run(...updateParams)
+    }
+
     // Track changes and log activities
     const changes: string[] = [];
     
@@ -422,7 +455,7 @@ export async function PUT(
     // Broadcast to SSE clients
     eventBus.broadcast('task.updated', { ...parsedTask, workspace_id: workspaceId });
 
-    return NextResponse.json({ task: parsedTask });
+    return NextResponse.json({ task: parsedTask, receipt });
   } catch (error) {
     logger.error({ err: error }, 'PUT /api/tasks/[id] error');
     return NextResponse.json({ error: 'Failed to update task' }, { status: 500 });

@@ -7,6 +7,8 @@ import { getLocale, getMessages } from 'next-intl/server'
 import { DEFAULT_THEME, LIGHT_THEME_IDS, THEME_IDS } from '@/lib/themes'
 import { ThemeBackground } from '@/components/ui/theme-background'
 import { AuthExpiredListener } from '@/components/auth-expired-listener'
+import { SessionBoundary } from '@/components/session-boundary'
+import { InstallProvider } from '@/components/install-app'
 import './globals.css'
 
 const inter = Inter({
@@ -48,7 +50,8 @@ const metadataBase = resolveMetadataBase()
 export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
-  viewportFit: 'cover',
+  viewportFit: 'contain',
+  themeColor: '#090b10',
 }
 
 export const metadata: Metadata = {
@@ -78,7 +81,7 @@ export const metadata: Metadata = {
   },
   appleWebApp: {
     capable: true,
-    statusBarStyle: 'black-translucent',
+    statusBarStyle: 'default',
     title: 'Mission Control',
   },
 }
@@ -88,7 +91,10 @@ export default async function RootLayout({
 }: {
   children: React.ReactNode
 }) {
-  const nonce = (await headers()).get('x-nonce') || undefined
+  const requestHeaders = await headers()
+  const nonce = requestHeaders.get('x-nonce') || undefined
+  const prefix = requestHeaders.get('x-mc-base-path') || ''
+  const basePath = /^(\/[\w-]+)*$/.test(prefix) ? prefix : ''
   const locale = await getLocale()
   const messages = await getMessages()
 
@@ -98,6 +104,7 @@ export default async function RootLayout({
   return (
     <html lang={locale} dir={locale === 'ar' ? 'rtl' : 'ltr'} suppressHydrationWarning>
       <head>
+        <link rel="manifest" href={`${basePath}/mc.webmanifest`} />
         {/* Blocking script to set 'dark' class before first paint, preventing FOUC.
             Content is built only from constants in @/lib/themes — no user input, no XSS vector. */}
         <script
@@ -120,7 +127,9 @@ export default async function RootLayout({
             <ThemeBackground />
             <AuthExpiredListener />
             <div className="h-screen overflow-hidden bg-background text-foreground">
-              {children}
+              <InstallProvider basePath={basePath}>
+                <SessionBoundary basePath={basePath}>{children}</SessionBoundary>
+              </InstallProvider>
             </div>
           </ThemeProvider>
         </NextIntlClientProvider>

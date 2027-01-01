@@ -11,6 +11,7 @@ interface SearchResult {
   subtitle?: string
   excerpt?: string
   created_at: number
+  project_id?: number | null
   relevance: number
 }
 
@@ -38,13 +39,14 @@ export async function GET(request: NextRequest) {
   const workspaceId = auth.user.workspace_id ?? 1
   const likeQ = `%${query}%`
   const results: SearchResult[] = []
+  let partial = false
   const self = isConfinedAgent(auth.user) ? auth.user.agent_name : null
 
   // Search tasks
   if (!typeFilter || typeFilter === 'task') {
     try {
       const tasks = db.prepare(`
-        SELECT id, title, description, status, assigned_to, created_at
+        SELECT id, title, description, status, assigned_to, project_id, created_at
         FROM tasks WHERE workspace_id = ? AND (title LIKE ? OR description LIKE ? OR assigned_to LIKE ?)${self ? ' AND assigned_to = ?' : ''}
         ORDER BY created_at DESC LIMIT ?
       `).all(workspaceId, likeQ, likeQ, likeQ, ...(self ? [self] : []), limit) as any[]
@@ -52,6 +54,7 @@ export async function GET(request: NextRequest) {
         results.push({
           type: 'task',
           id: t.id,
+          project_id: t.project_id,
           title: t.title,
           subtitle: `${t.status} ${t.assigned_to ? `· ${t.assigned_to}` : ''}`,
           excerpt: truncateMatch(t.description, query),
@@ -59,7 +62,7 @@ export async function GET(request: NextRequest) {
           relevance: t.title.toLowerCase().includes(query.toLowerCase()) ? 2 : 1,
         })
       }
-    } catch { /* table might not exist */ }
+    } catch { partial = true }
   }
 
   // Search agents
@@ -81,7 +84,7 @@ export async function GET(request: NextRequest) {
           relevance: a.name.toLowerCase().includes(query.toLowerCase()) ? 2 : 1,
         })
       }
-    } catch { /* table might not exist */ }
+    } catch { partial = true }
   }
 
   // Search activities
@@ -102,7 +105,7 @@ export async function GET(request: NextRequest) {
           relevance: 1,
         })
       }
-    } catch { /* table might not exist */ }
+    } catch { partial = true }
   }
 
   // Search audit log (admin-only and workspace-scoped)
@@ -125,7 +128,7 @@ export async function GET(request: NextRequest) {
           relevance: 1,
         })
       }
-    } catch { /* table might not exist */ }
+    } catch { partial = true }
   }
 
   // Search messages
@@ -147,7 +150,7 @@ export async function GET(request: NextRequest) {
           relevance: 1,
         })
       }
-    } catch { /* table might not exist */ }
+    } catch { partial = true }
   }
 
   // Search webhooks (admin-only like /api/webhooks: URLs often embed a secret)
@@ -168,7 +171,7 @@ export async function GET(request: NextRequest) {
           relevance: w.name.toLowerCase().includes(query.toLowerCase()) ? 2 : 1,
         })
       }
-    } catch { /* table might not exist */ }
+    } catch { partial = true }
   }
 
   // Search pipelines
@@ -189,7 +192,7 @@ export async function GET(request: NextRequest) {
           relevance: p.name.toLowerCase().includes(query.toLowerCase()) ? 2 : 1,
         })
       }
-    } catch { /* table might not exist */ }
+    } catch { partial = true }
   }
 
   // Sort by relevance then recency
@@ -197,6 +200,8 @@ export async function GET(request: NextRequest) {
 
   return NextResponse.json({
     query,
+    workspace_id: workspaceId,
+    partial,
     count: results.length,
     results: results.slice(0, limit),
   })

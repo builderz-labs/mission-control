@@ -43,6 +43,10 @@
     "loginFailed": "فشل تسجيل الدخول",
     "enterUsername": "أدخل اسم المستخدم",
     "enterPassword": "أدخل كلمة المرور",
+    "installApp": "تثبيت Mission Control",
+    "installHelp": "كيفية تثبيت Mission Control",
+    "installIos": "افتح هذه الصفحة في Safari، واضغط على مشاركة، ثم اختر إضافة إلى الشاشة الرئيسية واضغط على إضافة.",
+    "installBrowser": "ابحث في قائمة المتصفح عن تثبيت التطبيق أو إضافة إلى الشاشة الرئيسية. إذا لم يظهر أي منهما، فجرّب متصفحًا آخر.",
     "orchestrationTagline": "تنسيق وكلاء OpenClaw",
     "accessRequestSubmitted": "تم إرسال طلب الوصول",
     "accessRequestDescription": "تم إرسال طلبك إلى المسؤول للمراجعة. ستتمكن من تسجيل الدخول بعد الموافقة.",
@@ -78,6 +82,9 @@
     "advancedSettings": "Advanced Settings"
   },
   "nav": {
+    "missions": "المهمات",
+    "performance": "الأداء",
+    "runtimes": "بيئات التشغيل",
     "overview": "نظرة عامة",
     "agents": "الوكلاء",
     "tasks": "المهام",
@@ -173,6 +180,7 @@
     "jumpToSearch": "الانتقال إلى صفحة، مهمة، وكيل...",
     "searchPlaceholder": "البحث في المهام والوكلاء والنشاط أو كتابة أمر صفحة...",
     "searching": "جارٍ البحث...",
+    "searchUnavailable": "البحث في السجلات غير متاح.",
     "noResults": "لم يتم العثور على نتائج",
     "typeToSearch": "اكتب للبحث عن الكيانات أو الانتقال الفوري إلى الصفحات",
     "gatewayConnection": "اتصال البوابة",

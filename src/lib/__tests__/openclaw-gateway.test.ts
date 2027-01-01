@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { GatewayNotSentError } from '../gateway-not-sent'
 import { WebSocketServer } from 'ws'
 
 const mocks = vi.hoisted(() => ({
@@ -138,6 +139,32 @@ describe('callOpenClawGateway', () => {
         deliver: false,
       },
     })
+  })
+
+  it.each([false, true])('distinguishes disconnect after request = %s from failed handshake', async afterRequest => {
+    server.once('connection', ws => {
+      ws.removeAllListeners('message')
+      ws.on('message', raw => {
+        const frame = JSON.parse(raw.toString())
+        if (frame.method === 'connect' && afterRequest) {
+          ws.send(JSON.stringify({ type: 'status' }))
+          ws.send(JSON.stringify({ type: 'res', id: frame.id, ok: true }))
+          return
+        }
+        if (frame.method !== 'connect') mocks.requestFrames.push(frame)
+        ws.close()
+      })
+    })
+    const request = callOpenClawGateway('agent', { message: 'synthetic' }, 2000)
+    if (afterRequest) await expect(request).rejects.not.toBeInstanceOf(GatewayNotSentError)
+    else await expect(request).rejects.toBeInstanceOf(GatewayNotSentError)
+    expect(mocks.requestFrames).toHaveLength(afterRequest ? 1 : 0)
+  })
+
+  it('sends no method frame after the claim changes during connect', async () => {
+    await expect(callOpenClawGateway('agent', {}, 2000, { beforeSend: () => false }))
+      .rejects.toBeInstanceOf(GatewayNotSentError)
+    expect(mocks.requestFrames).toHaveLength(0)
   })
 
   it('rejects gateway RPC errors', async () => {

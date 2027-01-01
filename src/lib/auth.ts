@@ -68,6 +68,7 @@ export function safeCompare(a: string, b: string): boolean {
 }
 
 export interface User {
+  authenticatedByProxy?: true
   id: number
   username: string
   display_name: string
@@ -446,10 +447,7 @@ function resolveOrProvisionProxyUser(username: string): User | null {
   }
 }
 
-export function getUserFromRequest(request: Request): User | null {
-  // Extract agent identity header (optional, for attribution)
-  const agentName = (request.headers.get('x-agent-name') || '').trim() || null
-
+export function trustedProxyUsername(headers: Pick<Headers, 'get'>): string | null {
   // Proxy / trusted-header auth (MC_PROXY_AUTH_HEADER)
   // When the gateway has already authenticated the user and injects their username
   // as a trusted header (e.g. X-Auth-Username from Envoy OIDC claimToHeaders),
@@ -463,13 +461,22 @@ export function getUserFromRequest(request: Request): User | null {
     const proxySecret = (process.env.MC_PROXY_HEADER_SECRET || '').trim()
     if (!proxySecret) {
       warnProxyAuthMisconfigOnce()
-    } else if (safeCompare(request.headers.get(PROXY_SECRET_HEADER) || '', proxySecret)) {
-      const proxyUsername = (request.headers.get(proxyAuthHeader) || '').trim()
-      if (proxyUsername) {
-        const user = resolveOrProvisionProxyUser(proxyUsername)
-        if (user) return { ...user, agent_name: agentName }
-      }
+    } else if (safeCompare(headers.get(PROXY_SECRET_HEADER) || '', proxySecret)) {
+      const proxyUsername = (headers.get(proxyAuthHeader) || '').trim()
+      return proxyUsername || null
     }
+  }
+  return null
+}
+
+export function getUserFromRequest(request: Request): User | null {
+  // Extract agent identity header (optional, for attribution)
+  const agentName = (request.headers.get('x-agent-name') || '').trim() || null
+
+  const proxyUsername = trustedProxyUsername(request.headers)
+  if (proxyUsername) {
+    const user = resolveOrProvisionProxyUser(proxyUsername)
+    if (user) return { ...user, agent_name: agentName, authenticatedByProxy: true }
   }
 
   // Check session cookie

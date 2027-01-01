@@ -1,8 +1,11 @@
 'use client'
 
+import { announceSessionChange } from '@/lib/session-notice'
+
 import { useCallback, useEffect, useRef, useState, FormEvent } from 'react'
 import Image from 'next/image'
 import { useTranslations } from 'next-intl'
+import { InstallApp } from '@/components/install-app'
 import { Button } from '@/components/ui/button'
 import { LanguageSwitcherSelect } from '@/components/ui/language-switcher'
 import { apiFetch } from '@/lib/api-client'
@@ -225,6 +228,7 @@ export default function LoginPage() {
 
     // Full reload ensures the session cookie is sent on all subsequent requests.
     // router.push() + refresh() can race and use stale RSC payloads.
+    announceSessionChange()
     navigateWithFullReload('/')
     return true
   }, [t])
@@ -293,11 +297,11 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-background p-4">
+    <div className="h-dvh overflow-auto flex flex-col items-center bg-background px-4 pb-4 pt-16">
       <div className="absolute top-4 right-4">
         <LanguageSwitcherSelect />
       </div>
-      <div className="w-full max-w-sm">
+      <div className="my-auto w-full max-w-sm shrink-0">
         <div className="flex flex-col items-center mb-8">
           <div className="w-12 h-12 rounded-lg overflow-hidden bg-background border border-border/50 flex items-center justify-center mb-3">
             <Image
@@ -541,6 +545,7 @@ export default function LoginPage() {
             )}
           </Button>
         </form>
+        <div className="mt-4"><InstallApp /></div>
 
         <p className="text-center text-xs text-muted-foreground mt-6">{t('orchestrationTagline')}</p>
       </div>

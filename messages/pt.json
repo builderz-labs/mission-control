@@ -43,6 +43,10 @@
     "loginFailed": "Falha no login",
     "enterUsername": "Digite o nome de usuário",
     "enterPassword": "Digite a senha",
+    "installApp": "Instalar o Mission Control",
+    "installHelp": "Como instalar o Mission Control",
+    "installIos": "Abra esta página no Safari, toque em Compartilhar, escolha Adicionar à Tela de Início e toque em Adicionar.",
+    "installBrowser": "No menu do navegador, procure Instalar aplicativo ou Adicionar à tela inicial. Se nenhuma opção aparecer, tente outro navegador.",
     "orchestrationTagline": "Orquestração de agentes OpenClaw",
     "accessRequestSubmitted": "Solicitação de acesso enviada",
     "accessRequestDescription": "Sua solicitação foi enviada a um administrador para análise. Você poderá entrar após a aprovação.",
@@ -78,6 +82,9 @@
     "advancedSettings": "Advanced Settings"
   },
   "nav": {
+    "missions": "Missões",
+    "performance": "Desempenho",
+    "runtimes": "Ambientes de execução",
     "overview": "Visão geral",
     "agents": "Agentes",
     "tasks": "Tarefas",
@@ -173,6 +180,7 @@
     "jumpToSearch": "Ir para página, tarefa, agente...",
     "searchPlaceholder": "Pesquisar tarefas, agentes, atividade ou digitar um comando de página...",
     "searching": "Pesquisando...",
+    "searchUnavailable": "A pesquisa de registros está indisponível.",
     "noResults": "Nenhum resultado encontrado",
     "typeToSearch": "Digite para pesquisar entidades ou navegar instantaneamente para páginas",
     "gatewayConnection": "Conexão do Gateway",

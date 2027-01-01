@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useCallback, useRef, useEffect } from 'react'
-import { useMissionControl, Conversation } from '@/store'
+import { useMissionControl, Conversation, type Agent } from '@/store'
 import { useSmartPoll } from '@/lib/use-smart-poll'
 import { apiFetch, ApiError } from '@/lib/api-client'
 import { createClientLogger } from '@/lib/client-logger'
@@ -124,10 +124,11 @@ const TAG_COLORS: Record<string, string> = {
 }
 
 interface ConversationListProps {
+  agents: Agent[]
   onNewConversation: (agentName: string) => void
 }
 
-export function ConversationList({ onNewConversation }: ConversationListProps) {
+export function ConversationList({ agents, onNewConversation }: ConversationListProps) {
   const {
     conversations,
     setConversations,
@@ -137,7 +138,6 @@ export function ConversationList({ onNewConversation }: ConversationListProps) {
     sessionAttention,
     setSessionAttention,
     addSplitPane,
-    agents,
   } = useMissionControl()
   const [search, setSearch] = useState('')
   const [initialLoading, setInitialLoading] = useState(conversations.length === 0)
@@ -251,7 +251,11 @@ export function ConversationList({ onNewConversation }: ConversationListProps) {
     void saveSessionPref(conv, undefined, color)
   }
 
+  const listRequest = useRef(0)
+  useEffect(() => () => { listRequest.current++ }, [])
   const loadConversations = useCallback(async () => {
+    const current = ++listRequest.current
+    const owner = useMissionControl.getState().currentUser
     try {
       // apiFetch throws on non-OK / network errors. The originals used
       // `.ok ? parse : default` for INDEPENDENT graceful degradation, so each
@@ -266,6 +270,7 @@ export function ConversationList({ onNewConversation }: ConversationListProps) {
           .catch(() => ({} as SessionPrefs)),
       ])
 
+      if (current !== listRequest.current || owner !== useMissionControl.getState().currentUser) return
       const providerSessions = sessionsData
         .map((s, idx: number) => {
           const lastActivityMs = Number(s.lastActivity || s.startTime || 0)

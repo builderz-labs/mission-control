@@ -1,6 +1,9 @@
+import { browserSession } from '@/lib/browser-session'
+import { sessionRevision } from '@/lib/session-revision'
 import { NextRequest, NextResponse } from 'next/server'
 import { getUserFromRequest, updateUser, requireRole, destroyAllUserSessions, createSession } from '@/lib/auth'
-import { logAuditEvent } from '@/lib/db'
+import { pageGrantActive } from '@/lib/extensions'
+import { getDatabase as pageDatabase, logAuditEvent } from '@/lib/db'
 import { verifyPassword } from '@/lib/password'
 import { getMcSessionCookieName, getMcSessionCookieOptions, isRequestSecure } from '@/lib/session-cookie'
 import { passwordChangeLimiter } from '@/lib/rate-limit'
@@ -10,25 +13,37 @@ export async function GET(request: Request) {
   const auth = requireRole(request, 'viewer')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
 
-  const user = getUserFromRequest(request)
+  const user = auth.user
+  // Corroborate only the exact proxy actor and scope, without changing its capabilities.
+  const session = user.authenticatedByProxy ? browserSession(request.headers) : null
+  const matched = session && session.id === user.id && session.role === user.role &&
+    session.workspace_id === user.workspace_id && session.tenant_id === user.tenant_id &&
+    session.is_approved === user.is_approved ? session : null
 
-  if (!user) {
-    return NextResponse.json({ error: 'Not authenticated' }, { status: 401 })
-  }
+  // A matched proxy does not gain access to the Extensions management API.
+  // Confirm only the requested page's current grant for an actual cookie.
+  const page = request.headers.get('x-mc-page')
+  const pageAllowed = matched && user.id > 0 && user.is_approved === 1 && user.role === 'admin' &&
+    (page === 'payments' || page === 'agent-security')
+    ? pageGrantActive(pageDatabase(), user, page) : undefined
 
   return NextResponse.json({
+    pageAllowed,
     user: {
+      sessionRevision: sessionRevision(matched ?? user),
+      approved: user.is_approved !== 0,
       id: user.id,
       username: user.username,
       display_name: user.display_name,
       role: user.role,
+      canManageExtensions: user.role === 'admin' && user.id > 0 && user.is_approved === 1 && 'sessionId' in user,
       provider: user.provider || 'local',
       email: user.email || null,
       avatar_url: user.avatar_url || null,
       workspace_id: user.workspace_id ?? 1,
       tenant_id: user.tenant_id ?? 1,
     },
-  })
+  }, { headers: { 'Cache-Control': 'private, no-store' } })
 }
 
 /**

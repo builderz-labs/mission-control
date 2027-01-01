@@ -43,6 +43,10 @@
     "loginFailed": "로그인 실패",
     "enterUsername": "사용자 이름 입력",
     "enterPassword": "비밀번호 입력",
+    "installApp": "Mission Control 설치",
+    "installHelp": "Mission Control 설치 방법",
+    "installIos": "Safari에서 이 페이지를 열고 공유, 홈 화면에 추가, 추가를 차례로 탭하세요.",
+    "installBrowser": "브라우저 메뉴에서 앱 설치 또는 홈 화면에 추가를 찾으세요. 둘 다 없으면 다른 브라우저를 사용해 보세요.",
     "orchestrationTagline": "OpenClaw 에이전트 오케스트레이션",
     "accessRequestSubmitted": "접근 요청이 제출되었습니다",
     "accessRequestDescription": "요청이 관리자에게 전송되었습니다. 승인 후 로그인할 수 있습니다.",
@@ -78,6 +82,9 @@
     "testConnection": "연결 테스트"
   },
   "nav": {
+    "missions": "미션",
+    "performance": "성능",
+    "runtimes": "런타임",
     "overview": "개요",
     "agents": "에이전트",
     "tasks": "작업",
@@ -173,6 +180,7 @@
     "jumpToSearch": "페이지, 작업, 에이전트로 이동...",
     "searchPlaceholder": "작업, 에이전트, 활동 검색 또는 페이지 명령 입력...",
     "searching": "검색 중...",
+    "searchUnavailable": "레코드를 검색할 수 없습니다.",
     "noResults": "결과를 찾을 수 없습니다",
     "typeToSearch": "입력하여 엔티티 검색 또는 페이지로 즉시 이동",
     "gatewayConnection": "게이트웨이 연결",

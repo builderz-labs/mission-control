@@ -12,7 +12,7 @@ function handlerBody(source: string, method: string): string {
 describe('background dispatch workspace isolation', () => {
   it('filters dispatch and deferred reconciliation at the authoritative workspace join', () => {
     const source = readFileSync(join(process.cwd(), 'src/lib/task-dispatch.ts'), 'utf8')
-    const dispatchStart = source.indexOf('export async function dispatchAssignedTasks()')
+    const dispatchStart = source.indexOf('export async function dispatchAssignedTasks(')
     const reconciliationStart = source.indexOf('export async function reconcileDeferredTaskCompletions(')
     const reconciliationEnd = source.indexOf('// Direct Claude API dispatch', reconciliationStart)
     const dispatchEnd = source.indexOf('// Auto-routing:', dispatchStart)

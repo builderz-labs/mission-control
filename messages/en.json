@@ -43,6 +43,10 @@
     "loginFailed": "Login failed",
     "enterUsername": "Enter username",
     "enterPassword": "Enter password",
+    "installApp": "Install Mission Control",
+    "installHelp": "How to install Mission Control",
+    "installIos": "Open this page in Safari, tap Share, choose Add to Home Screen, then tap Add.",
+    "installBrowser": "Look for Install app or Add to Home Screen in your browser menu. If neither appears, try another browser.",
     "orchestrationTagline": "OpenClaw Agent Orchestration",
     "accessRequestSubmitted": "Access Request Submitted",
     "accessRequestDescription": "Your request has been sent to an administrator for review. You'll be able to sign in once approved.",
@@ -78,6 +82,9 @@
     "advancedSettings": "Advanced Settings"
   },
   "nav": {
+    "missions": "Missions",
+    "performance": "Performance",
+    "runtimes": "Runtimes",
     "overview": "Overview",
     "agents": "Agents",
     "tasks": "Tasks",
@@ -173,6 +180,7 @@
     "jumpToSearch": "Jump to page, task, agent...",
     "searchPlaceholder": "Search tasks, agents, activity, or type a page command...",
     "searching": "Searching...",
+    "searchUnavailable": "Record search is unavailable.",
     "noResults": "No results found",
     "typeToSearch": "Type to search entities or jump pages instantly",
     "gatewayConnection": "Gateway Connection",

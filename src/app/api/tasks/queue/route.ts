@@ -121,7 +121,10 @@ export async function GET(request: NextRequest) {
     // Atomic claim: single UPDATE with subquery to eliminate SELECT-UPDATE race condition.
     const claimed = db.prepare(`
       UPDATE tasks
-      SET status = 'in_progress', assigned_to = ?, updated_at = ?
+      SET status = 'in_progress', assigned_to = ?, updated_at = ?,
+          metadata = CASE WHEN json_valid(metadata)
+            THEN json_remove(metadata, '$.dispatch_claim', '$.async_state', '$.dispatch_run_id')
+            ELSE metadata END
       WHERE id = (
         SELECT id FROM tasks
         WHERE workspace_id = ?

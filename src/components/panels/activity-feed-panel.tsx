@@ -1,6 +1,8 @@
 'use client'
 
 import { useState, useEffect, useCallback, useRef } from 'react'
+import { useSearchParams } from 'next/navigation'
+import { ActivityReplay, navigateReplay, replayQuery } from './activity-replay'
 import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
 import { Loader } from '@/components/ui/loader'
@@ -15,7 +17,12 @@ interface Activity {
   entity_id: number
   actor: string
   description: string
-  data?: any
+  data?: {
+    status?: string
+    verdict?: string
+    oldValues?: { status?: string; assigned_to?: string }
+    newValues?: { status?: string; assigned_to?: string }
+  }
   created_at: number
   entity?: {
     type: string
@@ -38,182 +45,131 @@ interface SessionInfo {
   active: boolean
 }
 
-const activityIcons: Record<string, string> = {
-  task_created: '+',
-  task_updated: '~',
-  task_deleted: 'x',
-  comment_added: '#',
-  agent_created: '@',
-  agent_status_change: '~',
-  standup_generated: '!',
-  mention: '>',
-  assignment: '=',
-}
+const selectClass = 'mt-1 block w-full min-h-11 rounded-md border border-border bg-surface-2 px-2 text-sm focus-visible:outline-2'
 
-const activityColors: Record<string, string> = {
-  task_created: 'text-green-400',
-  task_updated: 'text-blue-400',
-  task_deleted: 'text-red-400',
-  comment_added: 'text-purple-400',
-  agent_created: 'text-cyan-400',
-  agent_status_change: 'text-yellow-400',
-  standup_generated: 'text-orange-400',
-  mention: 'text-pink-400',
-  assignment: 'text-indigo-400',
-}
-
-function formatRelativeTime(timestamp: number) {
-  const now = Date.now()
+function formatRelativeTime(timestamp: number, now: number) {
   const diffMs = now - timestamp * 1000
   const diffMinutes = Math.floor(diffMs / (1000 * 60))
   const diffHours = Math.floor(diffMs / (1000 * 60 * 60))
   const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24))
 
+  if (diffMs < -60000) return 'Future timestamp'
   if (diffMinutes < 1) return 'Just now'
   if (diffMinutes < 60) return `${diffMinutes}m ago`
   if (diffHours < 24) return `${diffHours}h ago`
-  if (diffDays < 7) return `${diffDays}d ago`
-  return new Date(timestamp * 1000).toLocaleDateString()
+  return `${diffDays}d ago`
 }
+
+const eventDay = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
 
 function groupByDay(activities: Activity[]): Record<string, Activity[]> {
   const groups: Record<string, Activity[]> = {}
   for (const act of activities) {
-    const day = new Date(act.created_at * 1000).toLocaleDateString(undefined, {
-      weekday: 'long',
-      month: 'short',
-      day: 'numeric',
-    })
+    const day = eventDay.format(act.created_at * 1000)
     if (!groups[day]) groups[day] = []
     groups[day].push(act)
   }
   return groups
 }
 
-// ── Activity row (flat feed) ────────────────────
-function ActivityRow({ activity }: { activity: Activity }) {
-  const t = useTranslations('activityFeed')
-  return (
-    <div className="bg-card rounded-lg p-3 border-l-2 border-border hover:bg-surface-1 transition-smooth">
-      <div className="flex items-start gap-3">
-        <div
-          className={`shrink-0 w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold ${
-            activityColors[activity.type]
-              ?.replace('text-', 'bg-')
-              .replace('-400', '-500/15') || 'bg-surface-2'
-          } ${activityColors[activity.type] || 'text-muted-foreground'}`}
-        >
-          {activityIcons[activity.type] || '•'}
-        </div>
+const eventTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
-        <div className="flex-1 min-w-0">
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex-1">
-              <p className="text-foreground text-sm">
-                <span className="font-medium text-primary">{activity.actor}</span>{' '}
-                <span className={activityColors[activity.type] || 'text-muted-foreground'}>
-                  {activity.description}
-                </span>
-              </p>
-
-              {activity.entity && (
-                <div className="mt-2 p-2 bg-surface-1 rounded-md text-xs border border-border/50">
-                  {activity.entity.type === 'task' && (
-                    <div>
-                      <span className="text-muted-foreground">{t('entityTask')}</span>
-                      <span className="text-foreground ml-1">{activity.entity.title}</span>
-                      {activity.entity.status && (
-                        <span className="ml-2 px-1.5 py-0.5 bg-primary/10 text-primary rounded text-[10px]">
-                          {activity.entity.status}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                  {activity.entity.type === 'comment' && (
-                    <div>
-                      <span className="text-muted-foreground">{t('entityCommentOn')}</span>
-                      <span className="text-foreground ml-1">{activity.entity.task_title}</span>
-                      {activity.entity.content_preview && (
-                        <div className="mt-1 text-muted-foreground/70 italic">
-                          &quot;{activity.entity.content_preview}...&quot;
-                        </div>
-                      )}
-                    </div>
-                  )}
-                  {activity.entity.type === 'agent' && (
-                    <div>
-                      <span className="text-muted-foreground">{t('entityAgent')}</span>
-                      <span className="text-foreground ml-1">{activity.entity.name}</span>
-                      {activity.entity.status && (
-                        <span className="ml-2 px-1.5 py-0.5 bg-green-500/10 text-green-400 rounded text-[10px]">
-                          {activity.entity.status}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {activity.data && Object.keys(activity.data).length > 0 && (
-                <details className="mt-2">
-                  <summary className="text-xs text-muted-foreground/60 cursor-pointer hover:text-muted-foreground">
-                    {t('showDetails')}
-                  </summary>
-                  <pre className="mt-1 text-xs text-muted-foreground bg-surface-1 p-2 rounded-md overflow-auto max-h-32 border border-border/50">
-                    {JSON.stringify(activity.data, null, 2)}
-                  </pre>
-                </details>
-              )}
-            </div>
-
-            <div className="shrink-0 text-[10px] text-muted-foreground/50">
-              {formatRelativeTime(activity.created_at)}
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  )
+function readable(value: string) {
+  return value.replaceAll('_', ' ')
 }
 
-// ── Timeline row (agent-grouped view) ───────────
-function TimelineRow({ activity }: { activity: Activity }) {
+function eventLabel({ type, data }: Activity) {
+  switch (type) {
+    case 'assignment':
+    case 'task_assigned':
+    case 'task_auto_routed':
+      return 'Assigned'
+    case 'task_dispatched':
+      return 'Dispatch requested'
+    case 'task_dispatch_failed':
+      return 'Dispatch failed'
+    case 'task_agent_completed':
+      return 'Agent finished · awaiting review'
+    case 'pipeline_started':
+      return 'Pipeline started'
+    case 'quality_review':
+    case 'aegis_review': {
+      const verdict = type === 'quality_review' ? data?.status : data?.verdict
+      if (verdict === 'approved' || verdict === 'rejected') return `Review ${verdict}`
+      break
+    }
+    case 'task_updated': {
+      const before = data?.oldValues
+      const after = data?.newValues
+      if (before?.status && typeof after?.status === 'string' && after.status && before.status !== after.status) {
+        return `Status changed to ${readable(after.status)}`
+      }
+      if (before && after?.assigned_to && before.assigned_to !== after.assigned_to) return 'Assigned'
+    }
+  }
+  return readable(type)
+}
+
+function ActivityRow({ activity, now }: { activity: Activity; now: number }) {
+  const t = useTranslations('activityFeed')
+  const { entity, data, created_at } = activity
+  const name = entity?.title || entity?.name || entity?.task_title
+  const date = new Date(created_at * 1000)
   return (
-    <div className="flex items-start gap-2.5 pl-3 py-1.5 hover:bg-secondary/30 rounded-r-lg transition-smooth relative">
-      <span
-        className={`absolute left-[-5px] top-3 w-2 h-2 rounded-full bg-card border-2 ${
-          activity.type === 'agent_status_change'
-            ? 'border-yellow-400'
-            : activity.type.startsWith('task')
-              ? 'border-blue-400'
-              : 'border-muted-foreground'
-        }`}
-      />
-      <span
-        className={`w-5 h-5 rounded bg-secondary flex items-center justify-center text-2xs font-mono font-bold shrink-0 ${activityColors[activity.type] || 'text-muted-foreground'}`}
-      >
-        {activityIcons[activity.type] || '?'}
-      </span>
-      <div className="flex-1 min-w-0">
-        <p className="text-xs text-foreground">{activity.description}</p>
-        {activity.entity?.title && (
-          <p className="text-2xs text-muted-foreground mt-0.5 truncate">
-            {activity.entity.type === 'task' ? `${activity.entity.title}` : activity.entity.title}
-          </p>
-        )}
+    <li className="flow-root py-2 text-sm text-foreground [overflow-wrap:anywhere]">
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <strong className="font-semibold">
+          {readable(activity.entity_type)} #{activity.entity_id}{name && ` · ${name}`}
+        </strong>
+        <span className="font-medium">{eventLabel(activity)}</span>
+        <span>{activity.actor}</span>
+        <time className="sm:ml-auto text-xs tabular-nums" dateTime={date.toISOString()}>
+          {eventTime.format(date)} · {formatRelativeTime(created_at, now)}
+        </time>
       </div>
-      <span className="text-2xs text-muted-foreground font-mono-tight shrink-0">
-        {new Date(activity.created_at * 1000).toLocaleTimeString(undefined, {
-          hour: '2-digit',
-          minute: '2-digit',
-        })}
-      </span>
-    </div>
+      <p>{activity.description}</p>
+      {(activity.entity_type === 'task' || activity.entity_type === 'mission') && activity.entity_id > 0 && (
+        <button
+          className="float-right min-h-11 px-2 text-xs underline underline-offset-2 focus-visible:outline-2 sm:min-h-6"
+          onClick={(event) => {
+            event.currentTarget.focus()
+            navigateReplay(activity.entity_type === 'task' ? 'task' : 'mission', activity.entity_id)
+          }}
+        >
+          Replay {activity.entity_type} #{activity.entity_id}
+        </button>
+      )}
+      {entity?.content_preview && <blockquote>{entity.content_preview}</blockquote>}
+      {data && Object.keys(data).length > 0 && (
+        <details>
+          <summary className="w-fit min-h-11 sm:min-h-6 content-center cursor-pointer text-xs underline underline-offset-2 focus-visible:outline-2">
+            {t('showDetails')}
+          </summary>
+          <pre className="max-h-32 overflow-auto whitespace-pre-wrap rounded bg-surface-1 p-2 text-xs">
+            {JSON.stringify(data, null, 2)}
+          </pre>
+        </details>
+      )}
+    </li>
   )
 }
 
 // ── Main Component ──────────────────────────────
 export function ActivityFeedPanel() {
+  const params = useSearchParams()
+  const query = replayQuery(new URLSearchParams(params?.toString()))
+  // A direct replay link does not bootstrap the unrelated feed or sessions.
+  const [feedOpened, setFeedOpened] = useState(!query)
+  useEffect(() => { if (!query) setFeedOpened(true) }, [query])
+  return (
+    <>
+      {feedOpened && <ActivityFeed paused={!!query} />}
+      {query && <ActivityReplay key={query} query={query} />}
+    </>
+  )
+}
+
+function ActivityFeed({ paused }: { paused: boolean }) {
   const t = useTranslations('activityFeed')
   const { agents } = useMissionControl()
 
@@ -224,68 +180,88 @@ export function ActivityFeedPanel() {
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(0)
-  const [lastRefresh, setLastRefresh] = useState(Date.now())
-
-  const [selectedAgent, setSelectedAgent] = useState<string>('')
+  const [lastRefresh, setLastRefresh] = useState<number>()
+  const [now, setNow] = useState(Date.now)
+  const [selectedAgent, setSelectedAgent] = useState('')
   const [filter, setFilter] = useState({ type: '', limit: 50 })
-
+  const [activityTypes, setActivityTypes] = useState<string[]>([])
   const limit = filter.limit
   const isAgentView = selectedAgent !== ''
 
-  // ── Fetch activities ──────────────────────────
-  const fetchActivities = useCallback(
-    async (since?: number) => {
-      try {
-        if (!since) setLoading(true)
-        setError(null)
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000)
+    return () => clearInterval(timer)
+  }, [])
 
-        const params = new URLSearchParams()
-        if (selectedAgent) params.append('actor', selectedAgent)
-        if (filter.type) params.append('type', filter.type)
-        params.append('limit', limit.toString())
-        if (isAgentView) params.append('offset', (page * limit).toString())
-        if (since && !isAgentView) params.append('since', Math.floor(since / 1000).toString())
+  function resetPage() {
+    setPage(0)
+    setTotal(0)
+  }
 
-        const response = await fetch(`/api/activities?${params}`)
-        if (!response.ok) throw new Error('Failed to fetch activities')
-        const data = await response.json()
+  const params = new URLSearchParams({ limit: String(limit) })
+  if (selectedAgent) {
+    params.set('actor', selectedAgent)
+    params.set('offset', String(page * limit))
+  }
+  if (filter.type) params.set('type', filter.type)
+  const query = params.toString()
+  const pending = useRef<AbortController | null>(null)
+  const cursor = useRef<number | undefined>(undefined)
 
-        if (since && !isAgentView) {
-          setActivities((prev) => {
-            const newActivities = data.activities || []
-            const existingIds = new Set(prev.map((a: Activity) => a.id))
-            const uniqueNew = newActivities.filter((a: Activity) => !existingIds.has(a.id))
-            return [...uniqueNew, ...prev].slice(0, limit)
-          })
-        } else {
-          setActivities(data.activities || [])
-        }
-
-        setTotal(data.total || 0)
-        setLastRefresh(Date.now())
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'An error occurred')
-      } finally {
+  const fetchActivities = useCallback(async (incremental = false) => {
+    // Smart polling also fires on mount. Share the in-flight request.
+    if (pending.current) return
+    const controller = new AbortController()
+    pending.current = controller
+    const started = Date.now()
+    const since = incremental && !isAgentView && cursor.current
+    try {
+      const url = `/api/activities?${query}${since ? `&since=${since}` : ''}`
+      const response = await fetch(url, { signal: controller.signal })
+      if (!response.ok) throw new Error('Failed to fetch activities')
+      const data: { activities: Activity[]; total: number } = await response.json()
+      if (controller.signal.aborted) return
+      const rows = data.activities
+      setActivityTypes((types) => Array.from(new Set([...types, ...rows.map((row) => row.type)])).sort())
+      if (since) {
+        setActivities((prev) => {
+          const ids = new Set(prev.map((row) => row.id))
+          const added = rows.filter((row) => !ids.has(row.id))
+          return added.length ? [...added, ...prev].slice(0, limit) : prev
+        })
+      } else {
+        setActivities(rows)
+        setTotal(data.total)
+      }
+      // The API compares whole seconds with >. Overlap the request boundary.
+      cursor.current = Math.floor(started / 1000) - 1
+      setLastRefresh(Date.now())
+      setNow(Date.now())
+      setError(null)
+    } catch (err) {
+      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'An error occurred')
+    } finally {
+      if (!controller.signal.aborted) {
+        pending.current = null
         setLoading(false)
       }
-    },
-    [selectedAgent, filter.type, limit, page, isAgentView],
-  )
-
-  const lastRefreshRef = useRef(lastRefresh)
-  useEffect(() => {
-    lastRefreshRef.current = lastRefresh
-  }, [lastRefresh])
+    }
+  }, [query, isAgentView, limit])
 
   useEffect(() => {
-    fetchActivities()
+    setActivities([])
+    setLoading(true)
+    setError(null)
+    setLastRefresh(undefined)
+    cursor.current = undefined
+    void fetchActivities()
+    return () => {
+      pending.current?.abort()
+      pending.current = null
+    }
   }, [fetchActivities])
 
-  const pollActivities = useCallback(() => {
-    fetchActivities(isAgentView ? undefined : lastRefreshRef.current)
-  }, [fetchActivities, isAgentView])
-
-  useSmartPoll(pollActivities, 30000, { enabled: autoRefresh, pauseWhenSseConnected: true })
+  useSmartPoll(() => fetchActivities(true), 30000, { enabled: autoRefresh && !paused, pauseWhenSseConnected: true })
 
   // ── Fetch sessions (for agent sidebar) ────────
   const fetchSessions = useCallback(async () => {
@@ -302,138 +278,101 @@ export function ActivityFeedPanel() {
   }, [fetchSessions])
 
   // ── Derived data ──────────────────────────────
-  const activityTypes = Array.from(new Set(activities.map((a) => a.type))).sort()
   const agentSessions = sessions.filter((s) => selectedAgent && s.key.includes(selectedAgent))
   const selectedAgentData = agents.find((a) => a.name === selectedAgent)
   const totalPages = Math.ceil(total / limit)
   const groupedByDay = isAgentView ? groupByDay(activities) : {}
 
   return (
-    <div className="h-full flex flex-col">
-      {/* Header */}
-      <div className="flex justify-between items-center p-4 border-b border-border shrink-0">
-        <div className="flex items-center gap-3">
-          <h2 className="text-xl font-bold text-foreground">{t('title')}</h2>
-          <div
-            className={`w-2.5 h-2.5 rounded-full ${autoRefresh ? 'bg-green-500 animate-pulse' : 'bg-muted-foreground/30'}`}
-          />
+    <div className="h-full min-w-0 overflow-y-auto text-foreground [overflow-wrap:anywhere]">
+      <div className="flex flex-wrap items-center gap-2 px-4 py-3">
+        <h2 className="mr-auto text-xl font-bold">{t('title')}</h2>
+        <Button size="sm" className="min-h-11 text-foreground" variant="secondary"
+          aria-pressed={autoRefresh} onClick={() => setAutoRefresh(!autoRefresh)}>
+          {autoRefresh ? t('live') : t('paused')}
+        </Button>
+        <Button size="sm" className="min-h-11" onClick={() => fetchActivities()}>
+          {t('refresh')}
+        </Button>
+      </div>
+      <div className="flex flex-wrap items-end gap-3 border-y border-border bg-surface-1 px-4 py-3 text-xs">
+        <label className="min-w-0 grow basis-40">
+          {t('filterAgent')}
+          <select className={selectClass} value={selectedAgent}
+            onChange={(e) => {
+              setSelectedAgent(e.target.value)
+              resetPage()
+            }}>
+            <option value="">{t('filterAll')}</option>
+            {agents.map((agent) => <option key={agent.name}>{agent.name}</option>)}
+          </select>
+        </label>
+        <label className="min-w-0 grow basis-48">
+          {t('filterType')}
+          <select className={selectClass} value={filter.type}
+            onChange={(e) => {
+              setFilter({ ...filter, type: e.target.value })
+              resetPage()
+            }}>
+            <option value="">{t('allTypes')}</option>
+            {activityTypes.map((type) => <option key={type} value={type}>{readable(type)}</option>)}
+          </select>
+        </label>
+        <label className="min-w-0 basis-24">
+          {t('filterLimit')}
+          <select className={selectClass} value={limit}
+            onChange={(e) => {
+              setFilter({ ...filter, limit: Number(e.target.value) })
+              resetPage()
+            }}>
+            {[25, 50, 100, 200].map((size) => <option key={size}>{size}</option>)}
+          </select>
+        </label>
+        <div className="grow py-1 text-right" role="status">
+          {lastRefresh && (
+            <>
+              <p>{isAgentView
+                ? t('footerAgentEvents', { total, agent: selectedAgent })
+                : t('footerShowing', { count: activities.length, filtered: filter.type ? ` ${t('filtered')}` : '' })}</p>
+              <p>{t('lastUpdated', { time: eventTime.format(lastRefresh) })}</p>
+            </>
+          )}
         </div>
-        <div className="flex gap-2">
+      </div>
+      {error && <p role="alert" className="mx-4 mt-3 text-sm">{error}</p>}
+
+      {isAgentView && (totalPages > 1 || page > 0) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-2">
           <Button
-            onClick={() => setAutoRefresh(!autoRefresh)}
-            variant={autoRefresh ? 'success' : 'secondary'}
+            onClick={() => setPage((p) => Math.max(0, p - 1))}
+            aria-disabled={page === 0}
+            className="min-h-11 text-foreground aria-disabled:opacity-60"
+            variant="ghost"
             size="sm"
           >
-            {autoRefresh ? t('live') : t('paused')}
+            {t('newer')}
           </Button>
-          <Button onClick={() => fetchActivities()} size="sm">
-            {t('refresh')}
-          </Button>
-        </div>
-      </div>
-
-      {/* Filters + Agent Selector */}
-      <div className="p-4 border-b border-border bg-surface-1 shrink-0">
-        <div className="flex gap-4 flex-wrap items-end">
-          {/* Agent filter */}
-          <div>
-            <label className="block text-xs text-muted-foreground mb-1">{t('filterAgent')}</label>
-            <div className="flex gap-1 flex-wrap">
-              <Button
-                onClick={() => {
-                  setSelectedAgent('')
-                  setPage(0)
-                }}
-                variant={selectedAgent === '' ? 'default' : 'secondary'}
-                size="xs"
-              >
-                {t('filterAll')}
-              </Button>
-              {agents.map((a) => (
-                <Button
-                  key={a.name}
-                  onClick={() => {
-                    setSelectedAgent(a.name)
-                    setPage(0)
-                  }}
-                  variant={selectedAgent === a.name ? 'default' : 'secondary'}
-                  size="xs"
-                  className="flex items-center gap-1"
-                >
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full ${
-                      a.status === 'busy'
-                        ? 'bg-green-500'
-                        : a.status === 'idle'
-                          ? 'bg-yellow-500'
-                          : a.status === 'error'
-                            ? 'bg-red-500'
-                            : 'bg-muted-foreground/30'
-                    }`}
-                  />
-                  {a.name}
-                </Button>
-              ))}
-            </div>
-          </div>
-
-          {/* Type filter */}
-          <div>
-            <label className="block text-xs text-muted-foreground mb-1">{t('filterType')}</label>
-            <select
-              value={filter.type}
-              onChange={(e) => setFilter((prev) => ({ ...prev, type: e.target.value }))}
-              className="bg-surface-2 text-foreground text-sm rounded-md px-3 py-1.5 focus:outline-hidden focus:ring-1 focus:ring-primary/50 border border-border"
-            >
-              <option value="">{t('allTypes')}</option>
-              {activityTypes.map((type) => (
-                <option key={type} value={type}>
-                  {activityIcons[type] || '•'} {type.replace('_', ' ')}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Limit */}
-          <div>
-            <label className="block text-xs text-muted-foreground mb-1">{t('filterLimit')}</label>
-            <select
-              value={filter.limit}
-              onChange={(e) => setFilter((prev) => ({ ...prev, limit: parseInt(e.target.value) }))}
-              className="bg-surface-2 text-foreground text-sm rounded-md px-3 py-1.5 focus:outline-hidden focus:ring-1 focus:ring-primary/50 border border-border"
-            >
-              <option value={25}>25</option>
-              <option value={50}>50</option>
-              <option value={100}>100</option>
-              <option value={200}>200</option>
-            </select>
-          </div>
-        </div>
-      </div>
-
-      {/* Error */}
-      {error && (
-        <div className="bg-red-500/10 border border-red-500/20 text-red-400 p-3 m-4 rounded-lg text-sm flex items-center justify-between">
-          <span>{error}</span>
+          <span className="text-xs">{t('pageOf', { page: page + 1, total: totalPages })}</span>
           <Button
-            onClick={() => setError(null)}
+            onClick={() => { if (page + 1 < totalPages) setPage(page + 1) }}
+            aria-disabled={page + 1 >= totalPages}
+            className="min-h-11 text-foreground aria-disabled:opacity-60"
             variant="ghost"
-            size="icon-sm"
-            className="text-red-400/60 hover:text-red-400 ml-2"
+            size="sm"
           >
-            x
+            {t('older')}
           </Button>
         </div>
       )}
 
       {/* Content */}
-      <div className="flex-1 overflow-y-auto p-4">
+      <div className="px-4 py-2">
         {loading && activities.length === 0 ? (
           <div className="flex items-center justify-center h-32">
             <Loader variant="inline" label={t('loadingActivities')} />
           </div>
-        ) : activities.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-32 text-muted-foreground/50">
+        ) : error && !activities.length ? null : activities.length === 0 ? (
+          <div className="flex flex-col items-center justify-center py-8 text-foreground">
             <svg
               width="24"
               height="24"
@@ -455,7 +394,7 @@ export function ActivityFeedPanel() {
           /* ── Agent-grouped view with sidebar ─── */
           <div className="grid lg:grid-cols-3 gap-4">
             {/* Agent info sidebar */}
-            <div className="lg:col-span-1 space-y-3">
+            <div className="min-w-0 lg:col-span-1 space-y-3">
               {selectedAgentData && (
                 <div className="rounded-lg border border-border p-4 space-y-3">
                   <div className="flex items-center gap-3">
@@ -471,7 +410,7 @@ export function ActivityFeedPanel() {
                   </div>
 
                   <div className="space-y-2 text-xs">
-                    <div className="flex justify-between">
+                    <div className="flex flex-wrap gap-1 justify-between">
                       <span className="text-muted-foreground">{t('agentStatus')}</span>
                       <span
                         className={`font-medium ${
@@ -488,15 +427,15 @@ export function ActivityFeedPanel() {
                       </span>
                     </div>
                     {selectedAgentData.last_seen && (
-                      <div className="flex justify-between">
+                      <div className="flex flex-wrap gap-1 justify-between">
                         <span className="text-muted-foreground">{t('lastSeen')}</span>
                         <span className="text-foreground font-mono-tight">
-                          {formatRelativeTime(selectedAgentData.last_seen)}
+                          {formatRelativeTime(selectedAgentData.last_seen, now)}
                         </span>
                       </div>
                     )}
                     {selectedAgentData.last_activity && (
-                      <div className="flex justify-between">
+                      <div className="flex flex-wrap gap-1 justify-between">
                         <span className="text-muted-foreground">{t('lastAction')}</span>
                         <span
                           className="text-foreground truncate max-w-[140px]"
@@ -509,15 +448,15 @@ export function ActivityFeedPanel() {
                     {selectedAgentData.taskStats && (
                       <>
                         <div className="border-t border-border pt-2 mt-2" />
-                        <div className="flex justify-between">
+                        <div className="flex flex-wrap gap-1 justify-between">
                           <span className="text-muted-foreground">{t('tasksAssigned')}</span>
                           <span className="text-foreground">{selectedAgentData.taskStats.assigned}</span>
                         </div>
-                        <div className="flex justify-between">
+                        <div className="flex flex-wrap gap-1 justify-between">
                           <span className="text-muted-foreground">{t('inProgress')}</span>
                           <span className="text-foreground">{selectedAgentData.taskStats.in_progress}</span>
                         </div>
-                        <div className="flex justify-between">
+                        <div className="flex flex-wrap gap-1 justify-between">
                           <span className="text-muted-foreground">{t('completed')}</span>
                           <span className="text-foreground">{selectedAgentData.taskStats.completed}</span>
                         </div>
@@ -539,7 +478,7 @@ export function ActivityFeedPanel() {
                           />
                           <span className="font-mono-tight text-foreground truncate">{s.kind}</span>
                         </div>
-                        <div className="flex gap-3 text-muted-foreground pl-3">
+                        <div className="flex flex-wrap gap-3 text-muted-foreground pl-3">
                           <span>{s.model}</span>
                           <span>{s.tokens} tokens</span>
                           <span>{s.age}</span>
@@ -552,69 +491,32 @@ export function ActivityFeedPanel() {
             </div>
 
             {/* Day-grouped timeline */}
-            <div className="lg:col-span-2">
+            <div className="min-w-0 lg:col-span-2">
               <div className="space-y-4">
                 {Object.entries(groupedByDay).map(([day, dayActivities]) => (
                   <div key={day}>
                     <div className="flex items-center gap-2 mb-2">
-                      <span className="text-xs font-semibold text-muted-foreground">{day}</span>
+                      <span className="text-xs font-semibold">{day}</span>
                       <span className="flex-1 h-px bg-border" />
-                      <span className="text-2xs text-muted-foreground">{t('events', { count: dayActivities.length })}</span>
+                      <span className="text-xs">{t('events', { count: dayActivities.length })}</span>
                     </div>
-                    <div className="space-y-1 pl-2 border-l-2 border-border/50">
+                    <ol className="divide-y divide-border">
                       {dayActivities.map((act) => (
-                        <TimelineRow key={act.id} activity={act} />
+                        <ActivityRow key={act.id} activity={act} now={now} />
                       ))}
-                    </div>
+                    </ol>
                   </div>
                 ))}
-
-                {totalPages > 1 && (
-                  <div className="flex items-center justify-between pt-2">
-                    <Button
-                      onClick={() => setPage((p) => Math.max(0, p - 1))}
-                      disabled={page === 0}
-                      variant="ghost"
-                      size="xs"
-                    >
-                      {t('newer')}
-                    </Button>
-                    <span className="text-xs text-muted-foreground">
-                      {t('pageOf', { page: page + 1, total: totalPages })}
-                    </span>
-                    <Button
-                      onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
-                      disabled={page >= totalPages - 1}
-                      variant="ghost"
-                      size="xs"
-                    >
-                      {t('older')}
-                    </Button>
-                  </div>
-                )}
               </div>
             </div>
           </div>
         ) : (
-          /* ── Flat feed (all agents) ──────── */
-          <div className="space-y-2">
-            {activities.map((activity, index) => (
-              <ActivityRow key={`${activity.id}-${index}`} activity={activity} />
+          <ol className="divide-y divide-border">
+            {activities.map((activity) => (
+              <ActivityRow key={activity.id} activity={activity} now={now} />
             ))}
-          </div>
+          </ol>
         )}
-      </div>
-
-      {/* Footer */}
-      <div className="border-t border-border p-3 bg-surface-1 text-xs text-muted-foreground shrink-0">
-        <div className="flex justify-between items-center">
-          <span>
-            {isAgentView
-              ? t('footerAgentEvents', { total, agent: selectedAgent })
-              : t('footerShowing', { count: activities.length, filtered: filter.type ? ` ${t('filtered')}` : '' })}
-          </span>
-          <span>{t('lastUpdated', { time: new Date(lastRefresh).toLocaleTimeString() })}</span>
-        </div>
       </div>
     </div>
   )

@@ -2,9 +2,10 @@
 
 import { useState, useEffect, useCallback } from 'react'
 import { useTranslations } from 'next-intl'
+import { InstallApp } from '@/components/install-app'
 import { Button } from '@/components/ui/button'
 import { LanguageSwitcherSelect } from '@/components/ui/language-switcher'
-import { useMissionControl } from '@/store'
+import { useMissionControl, type CurrentUser } from '@/store'
 import { useNavigateToPanel } from '@/lib/navigation'
 import { SecurityScanCard } from '@/components/onboarding/security-scan-card'
 import { AgentRuntimesSection } from '@/components/settings/agent-runtimes-section'
@@ -107,7 +108,25 @@ const subscriptionDropdowns: Record<string, { label: string; value: string }[]> 
   ],
 }
 
+// Restore only ordinary preferences. Arbitrary custom settings and rotating
+// credentials must never be copied into a cross-navigation draft.
+const preferencesByUser = new WeakMap<CurrentUser, Map<string, Record<string, string>>>()
+const savingByUser = new WeakMap<CurrentUser, Map<string, Promise<boolean>>>()
+const recoverableSettings = new Set([
+  'general.site_name', 'general.interface_mode', 'general.auto_cleanup', 'general.auto_backup',
+  'general.backup_retention_count', 'chat.coordinator_target_agent', 'gateway.port',
+  'subscription.plan_override', 'subscription.codex_plan', 'retention.activities_days',
+  'retention.audit_log_days', 'retention.logs_days', 'retention.notifications_days',
+  'retention.pipeline_runs_days', 'retention.token_usage_days', 'retention.gateway_sessions_days',
+])
+
 export function SettingsPanel() {
+  const { currentUser } = useMissionControl()
+  const scope = JSON.stringify([currentUser?.tenant_id, currentUser?.workspace_id, currentUser?.id, currentUser?.role])
+  return <ScopedSettings key={scope} scope={scope} />
+}
+
+function ScopedSettings({ scope }: { scope: string }) {
   const t = useTranslations('settings')
   const { currentUser, setShowOnboarding } = useMissionControl()
   const navigateToPanel = useNavigateToPanel()
@@ -115,11 +134,22 @@ export function SettingsPanel() {
   const [grouped, setGrouped] = useState<Record<string, Setting[]>>({})
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [saving, setSaving] = useState(false)
+  const [pending] = useState(() => currentUser && savingByUser.get(currentUser)?.get(scope))
+  const [saving, setSaving] = useState(!!pending)
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null)
 
   // Track edited values (key -> new value)
-  const [edits, setEdits] = useState<Record<string, string>>({})
+  const [edits, setEdits] = useState<Record<string, string>>(() =>
+    (currentUser && preferencesByUser.get(currentUser)?.get(scope)) || {})
+  useEffect(() => {
+    if (!currentUser) return
+    const drafts = preferencesByUser.get(currentUser) ?? new Map<string, Record<string, string>>()
+    const retained = Object.entries(edits).filter(([key]) => recoverableSettings.has(key))
+    if (retained.length) {
+      drafts.set(scope, Object.fromEntries(retained))
+      preferencesByUser.set(currentUser, drafts)
+    } else drafts.delete(scope)
+  }, [currentUser, scope, edits])
   const [activeCategory, setActiveCategory] = useState('general')
 
   // API key management state
@@ -156,8 +186,13 @@ export function SettingsPanel() {
 
   const showFeedback = (ok: boolean, text: string) => {
     setFeedback({ ok, text })
-    setTimeout(() => setFeedback(null), 3000)
   }
+
+  useEffect(() => {
+    if (loading || !feedback?.ok) return
+    const timer = setTimeout(() => setFeedback(null), 3000)
+    return () => clearTimeout(timer)
+  }, [feedback, loading])
 
   const getCoordinatorResolutionPreview = useCallback((configuredTarget: string) => {
     const allAgents: CoordinatorAgentRecord[] = coordinatorTargetAgents.map(agent => ({
@@ -316,7 +351,23 @@ export function SettingsPanel() {
     } catch { /* non-critical */ }
   }, [])
 
-  useEffect(() => { fetchSettings(); fetchApiKeyInfo(); fetchHermesStatus() }, [fetchSettings, fetchApiKeyInfo, fetchHermesStatus])
+  useEffect(() => {
+    let active = true
+    async function load() {
+      if (pending) {
+        const ok = await pending
+        if (!active) return
+        setFeedback({ ok, text: ok ? 'Settings saved.' : 'Save failed. Review your edits and try again.' })
+        setEdits(currentUser && preferencesByUser.get(currentUser)?.get(scope) || {})
+        setSaving(false)
+      }
+      fetchSettings()
+      fetchApiKeyInfo()
+      fetchHermesStatus()
+    }
+    void load()
+    return () => { active = false }
+  }, [fetchSettings, fetchApiKeyInfo, fetchHermesStatus, currentUser, scope, pending])
 
   const handleEdit = (key: string, value: string) => {
     setEdits(prev => ({ ...prev, [key]: value }))
@@ -327,7 +378,22 @@ export function SettingsPanel() {
     return setting && edits[key] !== setting.value
   })
 
-  const handleSave = async () => {
+  useEffect(() => {
+    if (!loading && !saving && feedback && currentUser) savingByUser.get(currentUser)?.delete(scope)
+  }, [loading, saving, feedback, currentUser, scope])
+
+  const handleSave = () => {
+    if (saving || (currentUser && savingByUser.get(currentUser)?.has(scope))) return
+    const request = saveChanges()
+    if (currentUser) {
+      const operations = savingByUser.get(currentUser) ?? new Map<string, Promise<boolean>>()
+      operations.set(scope, request)
+      savingByUser.set(currentUser, operations)
+    }
+  }
+
+  const saveChanges = async () => {
+    setFeedback(null)
     // Filter only actual changes
     const changes: Record<string, string> = {}
     for (const [key, value] of Object.entries(edits)) {
@@ -337,7 +403,7 @@ export function SettingsPanel() {
       }
     }
 
-    if (Object.keys(changes).length === 0) return
+    if (Object.keys(changes).length === 0) return false
 
     setSaving(true)
     try {
@@ -349,8 +415,20 @@ export function SettingsPanel() {
       const data = await res.json()
       if (res.ok) {
         showFeedback(true, `Saved ${data.count} setting${data.count === 1 ? '' : 's'}`)
-        setEdits({})
-        fetchSettings()
+        // Commit only this request's values. New edits, including a change
+        // back to the original value while saving, belong to the next save.
+        const commit = (setting: Setting) => Object.hasOwn(changes, setting.key)
+          ? { ...setting, value: changes[setting.key], is_default: false, updated_at: null, updated_by: null }
+          : setting
+        setSettings(previous => previous.map(commit))
+        setGrouped(previous => Object.fromEntries(Object.entries(previous).map(([category, items]) =>
+          [category, items.map(commit)])))
+        const retainLater = (previous: Record<string, string>) =>
+          Object.fromEntries(Object.entries(previous).filter(([key, value]) => changes[key] !== value))
+        setEdits(retainLater)
+        const drafts = currentUser && preferencesByUser.get(currentUser)
+        if (drafts) drafts.set(scope, retainLater(drafts.get(scope) || {}))
+        return true
       } else {
         showFeedback(false, data.error || 'Failed to save')
       }
@@ -359,6 +437,7 @@ export function SettingsPanel() {
     } finally {
       setSaving(false)
     }
+    return false
   }
 
   const handleReset = async (key: string) => {
@@ -400,17 +479,17 @@ export function SettingsPanel() {
   const categories = categoryOrder.filter(c => c === 'security' || c === 'profiles' || (grouped[c]?.length > 0))
 
   return (
-    <div className="p-4 md:p-6 max-w-4xl mx-auto space-y-6">
+    <div className="p-4 md:p-6 max-w-4xl mx-auto space-y-6 [overflow-wrap:anywhere] [&_button]:max-w-full [&_button]:whitespace-normal [&_button]:h-auto [&_button]:min-h-8 [&_button]:py-1">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap gap-2 items-center justify-between">
         <div>
           <h2 className="text-lg font-semibold text-foreground">{t('title')}</h2>
-          <p className="text-xs text-muted-foreground mt-0.5">{t('description')}</p>
+          <p className="text-xs text-foreground mt-0.5">{t('description')}</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {hasChanges && (
             <Button
-              onClick={handleDiscard}
+              onClick={handleDiscard} disabled={saving}
               variant="outline"
               size="sm"
             >
@@ -431,14 +510,14 @@ export function SettingsPanel() {
 
       {/* Workspace Info */}
       {currentUser?.role === 'admin' && (
-        <div className="bg-blue-500/10 border border-blue-500/20 rounded-lg p-3 text-xs text-blue-300">
-          <strong className="text-blue-200">{t('workspaceManagementLabel')}</strong>{' '}
+        <div className="bg-blue-500/10 border border-blue-500/20 rounded-lg p-3 text-xs text-foreground">
+          <strong>{t('workspaceManagementLabel')}</strong>{' '}
           {t('workspaceManagementDesc1')}{' '}
           <Button
             onClick={() => navigateToPanel('super-admin')}
             variant="link"
             size="xs"
-            className="text-blue-400 hover:text-blue-300 p-0 h-auto"
+            className="text-primary underline p-0 h-auto"
           >
             {t('superAdmin')}
           </Button>{' '}
@@ -450,7 +529,7 @@ export function SettingsPanel() {
       {currentUser?.role === 'admin' && (
         <div className="space-y-3">
           {/* Security Scan */}
-          <div className="flex items-center gap-3 p-3 bg-surface-1/50 border border-border/30 rounded-lg">
+          <div className="flex flex-wrap items-center gap-3 p-3 bg-surface-1/50 border border-border/30 rounded-lg">
             <div className="flex-1">
               <p className="text-xs font-medium">{t('security')}</p>
               <p className="text-2xs text-muted-foreground">{t('securityDescription')}</p>
@@ -471,7 +550,7 @@ export function SettingsPanel() {
           )}
 
           {/* Backup Actions */}
-          <div className="flex items-center gap-3 p-3 bg-surface-1/50 border border-border/30 rounded-lg">
+          <div className="flex flex-wrap items-center gap-3 p-3 bg-surface-1/50 border border-border/30 rounded-lg">
             <div className="flex-1">
               <p className="text-xs font-medium">{t('backups')}</p>
               <p className="text-2xs text-muted-foreground">{t('backupsDescription')}</p>
@@ -527,7 +606,7 @@ export function SettingsPanel() {
           </div>
 
           {/* Replay Onboarding */}
-          <div className="flex items-center gap-3 p-3 bg-surface-1/50 border border-border/30 rounded-lg">
+          <div className="flex flex-wrap items-center gap-3 p-3 bg-surface-1/50 border border-border/30 rounded-lg">
             <div className="flex-1">
               <p className="text-xs font-medium">{t('onboarding')}</p>
               <p className="text-2xs text-muted-foreground">{t('onboardingDescription')}</p>
@@ -643,8 +722,8 @@ export function SettingsPanel() {
 
       {/* Feedback */}
       {feedback && (
-        <div className={`rounded-lg p-3 text-xs font-medium ${
-          feedback.ok ? 'bg-green-500/10 text-green-400' : 'bg-destructive/10 text-destructive'
+        <div role={feedback.ok ? 'status' : 'alert'} className={`rounded-lg p-3 text-xs font-medium ${
+          feedback.ok ? 'bg-green-500/10 text-foreground' : 'bg-destructive/10 text-foreground'
         }`}>
           {feedback.text}
         </div>
@@ -654,13 +733,15 @@ export function SettingsPanel() {
       <LanguageSection />
 
       {/* Category tabs */}
-      <div className="flex gap-1 border-b border-border pb-px">
+      <div className="flex flex-wrap gap-1 border-b border-border pb-px">
         {categories.map(cat => {
           const meta = categoryLabels[cat] || { label: cat, icon: '📋', description: '' }
           const changedCount = (grouped[cat] || []).filter(s => edits[s.key] !== undefined && edits[s.key] !== s.value).length
           return (
             <Button
               key={cat}
+              aria-label={meta.label}
+              aria-pressed={activeCategory === cat}
               onClick={() => setActiveCategory(cat)}
               variant="ghost"
               size="sm"
@@ -855,7 +936,10 @@ export function SettingsPanel() {
 
       {/* Interface Mode (General tab) */}
       {activeCategory === 'general' && (
-        <InterfaceModeSelector />
+        <>
+          <InstallApp />
+          <InterfaceModeSelector />
+        </>
       )}
 
       {/* Settings list for active category */}
@@ -887,66 +971,79 @@ export function SettingsPanel() {
                 isChanged ? 'border-primary/50' : 'border-border'
               }`}
             >
-              <div className="flex items-start justify-between gap-4">
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="flex-1 basis-52 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="text-sm font-medium text-foreground">{formatLabel(shortKey)}</span>
                     {setting.is_default && (
-                      <span className="text-2xs px-1.5 py-0.5 rounded bg-muted text-muted-foreground">default</span>
+                      <span className="text-2xs px-1.5 py-0.5 rounded bg-muted text-foreground">default</span>
                     )}
                     {isChanged && (
                       <span className="text-2xs px-1.5 py-0.5 rounded bg-primary/15 text-primary">modified</span>
                     )}
                   </div>
-                  <p className="text-xs text-muted-foreground mt-0.5">{setting.description}</p>
-                  <p className="text-2xs text-muted-foreground/60 mt-1 font-mono">{setting.key}</p>
+                  <p className="text-xs text-foreground mt-0.5">{setting.description}</p>
+                  <p className="text-2xs text-foreground mt-1 font-mono">{setting.key}</p>
                 </div>
 
-                <div className="flex flex-col items-end gap-1 shrink-0">
-                  <div className="flex items-center gap-2">
+                <div className="flex min-w-0 max-w-full flex-col items-end gap-1">
+                  <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                     {dropdownOptions ? (
-                      <select
-                        value={currentValue}
-                        onChange={e => handleEdit(setting.key, e.target.value)}
-                        className="w-64 px-2 py-1 text-sm bg-background border border-border rounded-md focus:border-primary focus:outline-hidden"
-                      >
-                        {dropdownOptions.map(opt => (
-                          <option key={opt.value} value={opt.value}>{opt.label}</option>
-                        ))}
-                        {currentValue && !dropdownOptions.some(opt => opt.value === currentValue) && (
-                          <option value={currentValue}>Custom: {currentValue}</option>
-                        )}
-                      </select>
+                      <span className="relative flex w-64 min-w-0 max-w-full items-center gap-2 rounded-md border border-border bg-background px-2 py-2 text-sm focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-primary">
+                        <span className="min-w-0 flex-1" aria-hidden="true">
+                          {dropdownOptions.find(option => option.value === currentValue)?.label ?? currentValue}
+                        </span>
+                        <span aria-hidden="true">⌄</span>
+                        <select
+                          aria-label={formatLabel(shortKey)}
+                          value={currentValue}
+                          onChange={e => handleEdit(setting.key, e.target.value)}
+                          className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                        >
+                          {dropdownOptions.map(opt => (
+                            <option key={opt.value} value={opt.value}>{opt.label}</option>
+                          ))}
+                          {currentValue && !dropdownOptions.some(opt => opt.value === currentValue) && (
+                            <option value={currentValue}>Custom: {currentValue}</option>
+                          )}
+                        </select>
+                      </span>
                     ) : isBooleanish ? (
                     <button
+                      aria-label={formatLabel(shortKey)}
+                      aria-pressed={currentValue === 'true'}
                       onClick={() => handleEdit(setting.key, currentValue === 'true' ? 'false' : 'true')}
-                      className={`w-10 h-5 rounded-full relative transition-colors select-none ${
+                      className={`w-10 h-6 rounded-full relative transition-colors select-none ${
                         currentValue === 'true' ? 'bg-primary' : 'bg-muted'
                       }`}
                     >
-                      <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                      <span className={`absolute top-1/2 -translate-y-1/2 w-4 h-4 rounded-full bg-white shadow transition-transform ${
                         currentValue === 'true' ? 'left-5' : 'left-0.5'
                       }`} />
                     </button>
                   ) : isNumeric ? (
                     <input
+                      aria-label={formatLabel(shortKey)}
                       type="number"
                       value={currentValue}
                       onChange={e => handleEdit(setting.key, e.target.value)}
-                      className="w-24 px-2 py-1 text-sm text-right bg-background border border-border rounded-md focus:border-primary focus:outline-hidden font-mono"
+                      className="w-24 max-w-full px-2 py-1 text-sm text-right bg-background border border-border rounded-md focus:border-primary focus:outline-hidden font-mono"
                     />
                   ) : (
                     <input
+                      aria-label={formatLabel(shortKey)}
                       type="text"
                       value={currentValue}
                       onChange={e => handleEdit(setting.key, e.target.value)}
-                      className="w-48 px-2 py-1 text-sm bg-background border border-border rounded-md focus:border-primary focus:outline-hidden"
+                      className="w-48 min-w-0 max-w-full px-2 py-1 text-sm bg-background border border-border rounded-md focus:border-primary focus:outline-hidden"
                     />
                   )}
 
                     {!setting.is_default && (
                       <Button
                         onClick={() => handleReset(setting.key)}
+                        disabled={saving}
+                        aria-label={`Reset ${formatLabel(shortKey)} to default`}
                         title="Reset to default"
                         variant="ghost"
                         size="icon-xs"
@@ -960,13 +1057,13 @@ export function SettingsPanel() {
                     )}
                   </div>
                   {coordinatorPreview && (
-                    <p className="text-2xs text-muted-foreground max-w-72 text-right">{coordinatorPreview}</p>
+                    <p className="text-2xs text-foreground max-w-72 text-right">{coordinatorPreview}</p>
                   )}
                 </div>
               </div>
 
               {setting.updated_by && setting.updated_at && (
-                <div className="text-2xs text-muted-foreground/50 mt-2">
+                <div className="text-2xs text-foreground mt-2">
                   Last updated by {setting.updated_by} on {new Date(setting.updated_at * 1000).toLocaleDateString()}
                 </div>
               )}
@@ -980,7 +1077,7 @@ export function SettingsPanel() {
 
       {/* Unsaved changes bar */}
       {hasChanges && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 bg-card border border-border rounded-lg shadow-lg px-4 py-2.5 flex items-center gap-3 z-40">
+        <div className="bg-card border border-border rounded-lg px-4 py-2.5 flex flex-wrap items-center gap-3">
           <div className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
           <span className="text-xs text-foreground">
             {Object.keys(edits).filter(k => {
@@ -988,8 +1085,11 @@ export function SettingsPanel() {
               return s && edits[k] !== s.value
             }).length} unsaved change(s)
           </span>
+          {Object.keys(edits).some(key => !recoverableSettings.has(key)) && (
+            <p className="text-xs">Save before leaving. Custom or sensitive fields will be cleared.</p>
+          )}
           <Button
-            onClick={handleDiscard}
+            onClick={handleDiscard} disabled={saving}
             variant="ghost"
             size="xs"
           >

@@ -147,7 +147,7 @@ export function HealthRow({ label, value, status, bar }: {
 
   return (
     <div className="space-y-1">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-x-2">
         <span className="text-xs text-muted-foreground">{label}</span>
         <span className={`text-xs font-medium font-mono-tight ${statusColor}`}>{value}</span>
       </div>

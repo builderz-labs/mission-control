@@ -22,7 +22,7 @@ import { FleetStatusWidget } from './widgets/fleet-status-widget'
 import { TaskPipelineWidget } from './widgets/task-pipeline-widget'
 import { SystemHealthWidget } from './widgets/system-health-widget'
 
-const WIDGET_COMPONENTS: Record<string, React.ComponentType<{ data: DashboardData }>> = {
+const WIDGET_COMPONENTS: Record<string, React.ComponentType<{ data: DashboardData; visibleWidgets?: string[] }>> = {
   'briefing-bar': BriefingBarWidget,
   'activity-timeline': ActivityTimelineWidget,
   'fleet-status': FleetStatusWidget,
@@ -204,7 +204,7 @@ export function WidgetGrid({ data }: { data: DashboardData }) {
     return (
       <div
         key={widgetId}
-        className={`${colClass} relative ${customizing ? 'cursor-grab' : ''} ${
+        className={`${colClass} min-w-0 [overflow-wrap:anywhere] relative ${customizing ? 'cursor-grab' : ''} ${
           isDragging ? 'opacity-40' : ''
         } ${isDragOver ? 'ring-2 ring-primary/50 rounded-lg' : ''}`}
         draggable={customizing}
@@ -216,20 +216,21 @@ export function WidgetGrid({ data }: { data: DashboardData }) {
         onDragEnd={handleDragEnd}
       >
         {customizing && (
-          <div className="absolute top-1 right-1 z-10 flex items-center gap-1">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <span className="text-2xs text-muted-foreground bg-card/80 backdrop-blur-xs rounded px-1.5 py-0.5 border border-border/50 cursor-grab">
               :::
             </span>
             <button
               type="button"
               onClick={() => removeWidget(widgetId)}
-              className="text-2xs text-red-400 hover:text-red-300 bg-card/80 backdrop-blur-xs rounded px-1.5 py-0.5 border border-border/50"
+              aria-label={`Remove ${widget.label}`}
+              className="min-h-11 px-2 text-sm underline"
             >
-              x
+              Remove
             </button>
           </div>
         )}
-        <Component data={data} />
+        <Component data={data} visibleWidgets={validLayout} />
       </div>
     )
   }
@@ -242,7 +243,7 @@ export function WidgetGrid({ data }: { data: DashboardData }) {
       {customizing && hiddenWidgets.length > 0 && (
         <section className="space-y-2">
           <h4 className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Available Widgets</h4>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 [overflow-wrap:anywhere]">
             {hiddenWidgets.map((widget) => (
               <button
                 key={widget.id}
@@ -259,13 +260,13 @@ export function WidgetGrid({ data }: { data: DashboardData }) {
       )}
 
       {/* Customize controls bar */}
-      <div className="flex items-center justify-end gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
         {customizing && (
           <Button
             variant="ghost"
             size="sm"
             onClick={resetToDefaults}
-            className="text-2xs h-7"
+            className="h-auto min-h-11 max-w-full whitespace-normal text-sm"
           >
             Reset to Defaults
           </Button>
@@ -274,7 +275,7 @@ export function WidgetGrid({ data }: { data: DashboardData }) {
           variant={customizing ? 'default' : 'outline'}
           size="sm"
           onClick={() => setCustomizing(!customizing)}
-          className="text-2xs h-7"
+          className="h-auto min-h-11 max-w-full whitespace-normal text-sm"
         >
           {customizing ? 'Done' : 'Customize'}
         </Button>

@@ -35,16 +35,13 @@ function getStatusBadge(log: LogLike): { label: string; className: string } {
 }
 
 export function ActivityTimelineWidget({ data }: { data: DashboardData }) {
-  const { mergedRecentLogs, isSessionsLoading } = data
+  const { mergedRecentLogs, isSessionsLoading, connection } = data
 
   return (
     <div className="panel">
       <div className="panel-header">
         <h3 className="text-sm font-semibold">Activity</h3>
-        <span className="inline-flex items-center gap-1.5 text-2xs text-muted-foreground">
-          <span className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse" />
-          Live
-        </span>
+        {connection.isConnected && <span className="text-xs">Gateway connected</span>}
       </div>
       <div className="max-h-[340px] overflow-y-auto">
         {mergedRecentLogs.length === 0 ? (
@@ -60,7 +57,7 @@ export function ActivityTimelineWidget({ data }: { data: DashboardData }) {
               const badge = getStatusBadge(log)
               return (
                 <div key={log.id} className="px-4 py-2.5 hover:bg-secondary/30 transition-smooth group">
-                  <div className="flex items-start gap-3">
+                  <div className="flex flex-wrap items-start gap-3">
                     {/* Time column */}
                     <span className="text-2xs text-muted-foreground/60 font-mono-tight w-14 shrink-0 pt-0.5">
                       {timeAgo(log.timestamp)}
@@ -72,7 +69,7 @@ export function ActivityTimelineWidget({ data }: { data: DashboardData }) {
                     </span>
 
                     {/* Message */}
-                    <p className="flex-1 text-xs text-foreground/80 min-w-0 wrap-break-word leading-relaxed">
+                    <p className="flex-1 basis-32 text-xs text-foreground/80 min-w-0 wrap-break-word leading-relaxed">
                       {log.message.length > 120 ? log.message.slice(0, 120) + '...' : log.message}
                     </p>
 

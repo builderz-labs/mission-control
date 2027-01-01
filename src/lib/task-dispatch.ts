@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+import { runtimeScanDisabled } from './runtime-scan'
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
@@ -7,6 +9,7 @@ import {
   ensureClaudeBaseSession,
   markClaudeBaseSessionMaterialized,
 } from './claude-code-sessions'
+import { GatewayNotSentError } from './gateway-not-sent'
 import { callOpenClawGateway } from './openclaw-gateway'
 import { eventBus } from './event-bus'
 import { logger } from './logger'
@@ -14,7 +17,10 @@ import { config } from './config'
 import { getAllGatewaySessions } from './sessions'
 import { parseJsonlTranscript, readSessionJsonl, type TranscriptMessage } from './transcript-parser'
 import { syncTaskOutbound } from './github-sync-engine'
-import { classifyModelProvider, getDispatchModelId, getModelByAlias } from './models'
+import { directModel, type DirectProvider } from './models'
+import { EXTERNAL_DISPATCH_MODELS, resolveDispatchRoute, type DispatchRoute, type RouteTask } from './dispatch-route'
+export type { DirectProvider } from './models'
+export { EXTERNAL_DISPATCH_MODELS } from './dispatch-route'
 import { getMiniMaxApiKey, resolveMiniMaxEndpoint } from './minimax'
 import type Database from 'better-sqlite3'
 
@@ -36,6 +42,10 @@ function syncAndEscalateIfFailed(task: { id: number; title: string; status: stri
 }
 
 interface DispatchableTask {
+  transportStarted?: boolean
+  beforeSend?: () => boolean
+  mission_scope?: string
+  estimated_hours?: number | null
   id: number
   title: string
   description: string | null
@@ -584,8 +594,8 @@ export async function reconcileDeferredTaskCompletions(options: {
           updated_at = ?
       WHERE id = ?
         AND workspace_id = ?
-        AND status = 'in_progress'
-    `).run(truncated, JSON.stringify(nextMetadata), now, task.id, task.workspace_id)
+        AND status = 'in_progress' AND metadata = ?
+    `).run(truncated, JSON.stringify(nextMetadata), now, task.id, task.workspace_id, task.metadata)
 
     if (update.changes === 0) continue
 
@@ -667,84 +677,28 @@ function isGatewayAvailable(): boolean {
   }
 }
 
-/**
- * Resolve the Anthropic dispatch model ID for a catalog tier alias.
- *
- * MODEL_CATALOG is the single source of truth for model IDs — classification
- * derives the exact API model ID from the catalog entry instead of
- * hard-coding ID strings here. The literal fallback only applies if the
- * catalog alias is ever removed (defensive; all three aliases exist today).
- */
-function anthropicDispatchId(alias: 'opus' | 'sonnet' | 'haiku', fallback: string): string {
-  const entry = getModelByAlias(alias)
-  return entry && entry.provider === 'anthropic' ? getDispatchModelId(entry) : fallback
-}
-
-// Provider prefixes `pickProvider` keys on and `stripProviderPrefix` removes at the wire.
-const DIRECT_PROVIDER_PREFIX = /^(openai|local|ollama|lmstudio|litellm|anthropic|minimax)\//i
-
-/**
- * `dispatchModel` may carry a gateway prefix ("9router/cc/claude-opus-4-6",
- * "openai-codex/gpt-5.4") or a direct-provider prefix ("local/deepseek/deepseek-chat").
- * Only the gateway prefix is noise. Stripping everything up to the last '/' also
- * erased the provider prefix, so every non-catalog `local/<vendor>/<model>` fell
- * through `pickProvider` to Anthropic and the documented LOCAL_LLM_ENDPOINT route
- * was unreachable.
- */
+// Legacy formatting helper. Never drop an unknown prefix when selecting a transport.
 export function normalizeDispatchModel(raw: string): string {
-  const trimmed = raw.trim()
-  if (DIRECT_PROVIDER_PREFIX.test(trimmed)) return trimmed
-  return trimmed.replace(/^.*\//, '')
+  const name = raw.trim()
+  return /^(openai|local|ollama|lmstudio|litellm|anthropic|minimax)\//i.test(name)
+    ? name : name.replace(/^.*\//, '')
 }
 
-function classifyDirectModel(task: DispatchableTask): string {
-  // Check per-agent config override first
-  if (task.agent_config) {
-    try {
-      const cfg = JSON.parse(task.agent_config)
-      if (typeof cfg.dispatchModel === 'string' && cfg.dispatchModel) {
-        // Preserve the direct provider prefix for custom MiniMax model IDs.
-        if (/^minimax\//i.test(cfg.dispatchModel)) return cfg.dispatchModel
-        return normalizeDispatchModel(cfg.dispatchModel)
-      }
-    } catch { /* ignore */ }
-  }
+export function pickProvider(model: string): DirectProvider | null {
+  return directModel(model)?.provider ?? null
+}
 
-  const text = `${task.title} ${task.description ?? ''}`.toLowerCase()
-  const priority = task.priority?.toLowerCase() ?? ''
-
-  // Complex → Opus
-  const complexSignals = [
-    'debug', 'diagnos', 'architect', 'design system', 'security audit',
-    'root cause', 'investigate', 'incident', 'refactor', 'migration',
-  ]
-  if (priority === 'critical' || complexSignals.some(s => text.includes(s))) {
-    return anthropicDispatchId('opus', 'claude-opus-4-6')
-  }
-
-  // Size heuristics → Opus for large/complex tasks
-  const descLength = (task.description ?? '').length
-  if (descLength > 2000) return anthropicDispatchId('opus', 'claude-opus-4-6')
-  try {
-    const db = getDatabase()
-    const row = db.prepare('SELECT estimated_hours FROM tasks WHERE id = ? AND workspace_id = ?')
-      .get(task.id, task.workspace_id) as { estimated_hours: number | null } | undefined
-    if (row?.estimated_hours && row.estimated_hours >= 4) return anthropicDispatchId('opus', 'claude-opus-4-6')
-  } catch { /* ignore */ }
-
-  // Routine → Haiku
-  const routineSignals = [
-    'status check', 'health check', 'format', 'rename', 'summarize',
-    'translate', 'quick ', 'simple ', 'routine ', 'minor ',
-  ]
-  if (routineSignals.some(s => text.includes(s)) && priority !== 'high' && priority !== 'critical') {
-    // Catalog carries 'claude-haiku-4-5' (Anthropic's alias for the
-    // claude-haiku-4-5-20251001 snapshot) — both resolve to the same model.
-    return anthropicDispatchId('haiku', 'claude-haiku-4-5')
-  }
-
-  // Default → Sonnet
-  return anthropicDispatchId('sonnet', 'claude-sonnet-4-6')
+export function previewDispatch(task: RouteTask, targeted = false) {
+  return resolveDispatchRoute(task, {
+    gateway: isGatewayAvailable(),
+    scanDisabled: runtimeScanDisabled(),
+    claude: isClaudeCliAvailable,
+    codex: isCodexCliAvailable,
+    anthropic: !!getAnthropicApiKey(),
+    openai: !!getOpenAIApiKey(),
+    minimax: !!getMiniMaxApiKey(),
+    local: !!getLocalEndpoint(),
+  }, targeted)
 }
 
 function getAgentSoulContent(task: DispatchableTask): string | null {
@@ -762,11 +716,11 @@ function getAgentSoulContent(task: DispatchableTask): string | null {
 async function callClaudeDirectly(
   task: DispatchableTask,
   prompt: string,
+  model: string,
 ): Promise<AgentResponseParsed> {
   const apiKey = getAnthropicApiKey()
   if (!apiKey) throw new Error('ANTHROPIC_API_KEY not set — cannot dispatch without gateway')
 
-  const model = classifyDirectModel(task)
   const soul = getAgentSoulContent(task)
 
   const messages: Array<{ role: string; content: string }> = [
@@ -785,6 +739,8 @@ async function callClaudeDirectly(
 
   logger.info({ taskId: task.id, model, agent: task.agent_name }, 'Dispatching task via direct Claude API')
 
+  requireCurrentClaim(task)
+  task.transportStarted = true
   const res = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: {
@@ -833,13 +789,6 @@ async function callClaudeDirectly(
 // behind a single liteLLM endpoint can point LOCAL_LLM_ENDPOINT at it and
 // route every "local model" request through one process.
 //
-// Model routing is done by prefix on the agent's `dispatchModel`:
-//   "openai/gpt-4o-mini", "gpt-4.1-mini", "o1-*", "o3-*"  → OpenAI cloud
-//   "local/<model>", "ollama/<model>", "lmstudio/<model>" → LOCAL_LLM_ENDPOINT
-//   anything else (incl. "claude-*")                      → Anthropic
-// ---------------------------------------------------------------------------
-
-export type DirectProvider = 'anthropic' | 'openai' | 'local' | 'minimax'
 
 function getOpenAIApiKey(): string | null {
   return (process.env.OPENAI_API_KEY || '').trim() || null
@@ -858,29 +807,6 @@ function getLocalEndpoint(): string | null {
 function getLocalApiKey(): string | null {
   // Some liteLLM/proxy setups require a master key even for local routing.
   return (process.env.LOCAL_LLM_API_KEY || '').trim() || null
-}
-
-export function pickProvider(model: string): DirectProvider {
-  // Consult MODEL_CATALOG first (single source of truth). Only providers
-  // with a direct dispatch path map to a DirectProvider; catalog providers
-  // without one fall through to the prefix rules below.
-  const catalogProvider = classifyModelProvider(model)
-  if (catalogProvider === 'anthropic') return 'anthropic'
-  if (catalogProvider === 'openai') return 'openai'
-  if (catalogProvider === 'ollama') return 'local'
-  if (catalogProvider === 'minimax') return 'minimax'
-
-  // Prefix-match fallback for models not in the catalog — behavior for
-  // unknown IDs is unchanged (default remains 'anthropic').
-  const m = model.toLowerCase()
-  if (m.startsWith('openai/') || m.startsWith('gpt-') || m.startsWith('o1-') || m.startsWith('o3-')) return 'openai'
-  if (m.startsWith('local/') || m.startsWith('ollama/') || m.startsWith('lmstudio/') || m.startsWith('litellm/')) return 'local'
-  if (m.startsWith('minimax/') || m.startsWith('minimax-')) return 'minimax'
-  return 'anthropic'
-}
-
-function stripProviderPrefix(model: string): string {
-  return model.replace(DIRECT_PROVIDER_PREFIX, '')
 }
 
 /**
@@ -996,10 +922,7 @@ function isDirectDispatchAvailable(provider?: DirectProvider): boolean {
  * login (no API key required). Reads the prompt over stdin and asks for a
  * machine-readable result via `--output-format json`.
  *
- * The CLI accepts model aliases ("opus" / "sonnet" / "haiku") and the long
- * `claude-...` IDs. We try the bare ID first (already produced by
- * `classifyDirectModel`), and fall back to the alias derived from the family
- * keyword so a stale `claude-opus-4-5` mapping still routes correctly.
+ * Pass the exact resolved model ID to the CLI.
  */
 /** Session routing for #602: create materializes the agent's base session under
  * a server-generated UUID; resume forks a fresh per-task session from it. */
@@ -1043,11 +966,13 @@ async function callClaudeViaCli(
     if (!claudePath) {
       return reject(new Error('Claude CLI not available'))
     }
+    requireCurrentClaim(task)
     const proc = spawn(claudePath, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, CI: '1' },
       ...(sandbox.cwd ? { cwd: sandbox.cwd } : {}),
     })
+    task.transportStarted = true
     let stdout = ''
     let stderr = ''
     let outputBytes = 0
@@ -1069,7 +994,11 @@ async function callClaudeViaCli(
 
     proc.stdout.on('data', (d) => { if (guardOutput(d)) stdout += d.toString() })
     proc.stderr.on('data', (d) => { if (guardOutput(d)) stderr += d.toString() })
-    proc.on('error', (err) => { clearTimeout(timer); reject(err) })
+    proc.on('error', (err) => {
+      clearTimeout(timer)
+      if (proc.pid === undefined) task.transportStarted = false
+      reject(err)
+    })
     proc.on('close', (code) => {
       clearTimeout(timer)
       if (code !== 0) {
@@ -1123,6 +1052,7 @@ async function callClaudeViaCli(
 async function dispatchViaClaudeSession(
   task: DispatchableTask,
   prompt: string,
+  model: string,
 ): Promise<AgentResponseParsed> {
   if (!isClaudeCliAvailable()) {
     auditClaudeSessionDispatch({
@@ -1138,7 +1068,6 @@ async function dispatchViaClaudeSession(
   }
 
   const base = ensureClaudeBaseSession(task.agent_id)
-  const model = stripProviderPrefix(classifyDirectModel(task))
   const session = base.materialized ? { resume: base.sessionId } : { create: base.sessionId }
 
   try {
@@ -1159,7 +1088,7 @@ async function dispatchViaClaudeSession(
     // as materialized anyway. This allows retry to resume instead of attempting
     // create again with the same id, which would collision-loop forever (#934).
     // The original error is preserved in the audit and thrown upward unchanged.
-    if (!base.materialized) {
+    if (!base.materialized && task.transportStarted) {
       markClaudeBaseSessionMaterialized(task.agent_id, base.sessionId)
     }
     auditClaudeSessionDispatch({
@@ -1193,6 +1122,8 @@ async function callOpenAICompatible(
   logger.info({ taskId: task.id, model, agent: task.agent_name, provider: providerLabel },
     `Dispatching task via direct ${providerLabel} API`)
 
+  requireCurrentClaim(task)
+  task.transportStarted = true
   const res = await fetch(`${endpoint.replace(/\/$/, '')}/chat/completions`, {
     method: 'POST',
     headers,
@@ -1242,6 +1173,8 @@ async function callMiniMaxAnthropicCompatible(
     'Dispatching task via direct MiniMax API',
   )
 
+  requireCurrentClaim(task)
+  task.transportStarted = true
   const res = await fetch(endpoint.replace(/\/$/, '') + '/v1/messages', {
     method: 'POST',
     headers: {
@@ -1288,23 +1221,10 @@ async function callMiniMaxDirectly(
   if (!apiKey) throw new Error('MINIMAX_API_KEY not set — cannot dispatch to MiniMax without gateway')
 
   const { baseUrl, protocol } = resolveMiniMaxEndpoint()
-  const alias = getModelByAlias(model)
-  const modelId = alias?.provider === 'minimax' ? getDispatchModelId(alias) : stripProviderPrefix(model)
   if (protocol === 'anthropic') {
-    return callMiniMaxAnthropicCompatible(task, prompt, baseUrl, apiKey, modelId)
+    return callMiniMaxAnthropicCompatible(task, prompt, baseUrl, apiKey, model)
   }
-  return callOpenAICompatible(task, prompt, baseUrl, apiKey, modelId, 'minimax')
-}
-
-async function callOpenAIDirectly(task: DispatchableTask, prompt: string, model: string): Promise<AgentResponseParsed> {
-  const apiKey = getOpenAIApiKey()
-  if (!apiKey) {
-    // No API key — fall back to the host Codex CLI (ChatGPT subscription
-    // login), mirroring the Claude CLI path used for Anthropic models.
-    if (isCodexCliAvailable()) return callCodexViaCli(task, prompt, stripProviderPrefix(model))
-    throw new Error('OPENAI_API_KEY not set and Codex CLI not found — cannot dispatch to OpenAI without gateway')
-  }
-  return callOpenAICompatible(task, prompt, 'https://api.openai.com/v1', apiKey, stripProviderPrefix(model), 'openai')
+  return callOpenAICompatible(task, prompt, baseUrl, apiKey, model, 'minimax')
 }
 
 /**
@@ -1318,6 +1238,7 @@ async function callCodexViaCli(
   task: DispatchableTask,
   prompt: string,
   model: string,
+  effort: string | null,
 ): Promise<AgentResponseParsed> {
   const os = require('node:os')
   const path = require('node:path')
@@ -1328,10 +1249,8 @@ async function callCodexViaCli(
   const fullPrompt = soul ? `${soul}\n\n---\n\n${prompt}` : prompt
 
   const args = ['exec', '--sandbox', 'workspace-write', '--skip-git-repo-check', '--output-last-message', outPath]
-  // ChatGPT-subscription auth only supports the account's model lineup (e.g.
-  // gpt-5.5); claude-* or unsupported gpt ids would 400. Pass --model only for
-  // explicit gpt overrides, otherwise let the CLI use its configured default.
-  if (model && /^gpt-/i.test(model)) args.push('--model', model)
+  args.push('--model', model)
+  if (effort) args.push('-c', `model_reasoning_effort="${effort}"`)
   args.push('-')
 
   // Workspace-scoped cwd only (issue #720) — codex's own --sandbox flag
@@ -1347,11 +1266,13 @@ async function callCodexViaCli(
     if (!codexPath) {
       return reject(new Error('Codex CLI not available'))
     }
+    requireCurrentClaim(task)
     const proc = spawn(codexPath, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env },
       ...(dispatchCwd ? { cwd: dispatchCwd } : {}),
     })
+    task.transportStarted = true
     let stdout = ''
     let stderr = ''
     const timeoutMs = 300_000
@@ -1362,7 +1283,11 @@ async function callCodexViaCli(
 
     proc.stdout.on('data', (d) => { stdout += d.toString() })
     proc.stderr.on('data', (d) => { stderr += d.toString() })
-    proc.on('error', (err) => { clearTimeout(timer); reject(err) })
+    proc.on('error', (err) => {
+      clearTimeout(timer)
+      if (proc.pid === undefined) task.transportStarted = false
+      reject(err)
+    })
     proc.on('close', (code) => {
       clearTimeout(timer)
       let text: string | null = null
@@ -1382,23 +1307,168 @@ async function callCodexViaCli(
 async function callLocalDirectly(task: DispatchableTask, prompt: string, model: string): Promise<AgentResponseParsed> {
   const endpoint = getLocalEndpoint()
   if (!endpoint) throw new Error('LOCAL_LLM_ENDPOINT not set — cannot dispatch to local model')
-  return callOpenAICompatible(task, prompt, endpoint, getLocalApiKey(), stripProviderPrefix(model), 'local')
+  return callOpenAICompatible(task, prompt, endpoint, getLocalApiKey(), model, 'local')
 }
 
-async function callDirectly(task: DispatchableTask, prompt: string): Promise<AgentResponseParsed> {
-  const model = classifyDirectModel(task)
-  const provider = pickProvider(model)
+async function callDirectly(task: DispatchableTask, prompt: string, route: DispatchRoute): Promise<AgentResponseParsed> {
+  const { model, provider } = route
+  if (route.blocked || !model) throw new Error(route.reason)
+  if (route.runtime === 'codex') return callCodexViaCli(task, prompt, model, route.effort)
+  if (route.runtime === 'claude') return callClaudeViaCli(task, prompt, model)
+  if (route.runtime !== 'direct') throw new Error('Unsupported runtime for direct dispatch.')
   if (provider === 'minimax') return callMiniMaxDirectly(task, prompt, model)
-  if (provider === 'openai') return callOpenAIDirectly(task, prompt, model)
   if (provider === 'local') return callLocalDirectly(task, prompt, model)
-  // Anthropic: prefer the host Claude Code CLI when available — it uses the
-  // operator's existing login, no API key needed. Fall back to the API key
-  // path only if the CLI isn't installed.
-  if (isClaudeCliAvailable()) return callClaudeViaCli(task, prompt, stripProviderPrefix(model))
-  return callClaudeDirectly(task, prompt)
+  if (provider === 'anthropic') return callClaudeDirectly(task, prompt, model)
+  if (provider === 'openai') {
+    const key = getOpenAIApiKey()
+    if (!key) throw new Error('OpenAI API key unavailable.')
+    return callOpenAICompatible(task, prompt, 'https://api.openai.com/v1', key, model, 'openai')
+  }
+  throw new Error('Unsupported direct provider.')
+}
+
+// A resume can reach the same status before an old provider call returns.
+// Bind writes to this claim and retire any deferred run from an earlier attempt.
+function claimTask(
+  db: Database.Database, task: { id: number; workspace_id: number }, from: 'review' | 'assigned',
+  guard?: { unchanged: string; inputs: (string | number | null)[] },
+) {
+  const claimId = randomUUID()
+  const current = "CASE WHEN json_valid(metadata) THEN CASE WHEN json_type(metadata) = 'object' THEN metadata END END"
+  const base = from === 'review' ? current : `json_remove(${current}, '$.async_state', '$.dispatch_run_id', '$.async_reconciliation', '$.async_warning')`
+  const claim = db.prepare(`
+    UPDATE tasks SET status = ?, updated_at = ?,
+      metadata = json_set(COALESCE(${base}, '{}'), '$.dispatch_claim', ?)
+    WHERE id = ? AND workspace_id = ? AND status = ? ${guard?.unchanged ?? ''}
+  `).run(from === 'review' ? 'quality_review' : 'in_progress', Math.floor(Date.now() / 1000),
+    claimId, task.id, task.workspace_id, from, ...(guard?.inputs ?? []))
+  return claim.changes ? claimId : null
+}
+
+const claimFilter = "json_extract(metadata, '$.dispatch_claim') = ?"
+
+const ownerFilter = `${claimFilter} AND assigned_to IS ?
+  AND workspace_id IN (SELECT id FROM workspaces WHERE isolation = 'shared')`
+
+// A wake only assigns work. The current mission and scheduler permissions
+// must still allow this exact attempt. No mission decision grants host access.
+function missionScope(db: Database.Database, review: boolean) {
+  // Before the optional missions migration, ordinary tasks have no mission.
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('mission_tasks','missions')").get()) return "'standalone'"
+  const agent = review ? "a.name = 'aegis' COLLATE NOCASE" : "a.name = t.assigned_to"
+  return `coalesce((SELECT CASE WHEN m.status = 'active' AND mt.superseded_at IS NULL
+      AND mt.workspace_id = t.workspace_id AND m.approved_by IS NOT NULL AND m.approved_at IS NOT NULL
+      AND w.isolation = 'shared' AND n.status = 'active' AND p.status = 'active'
+      AND NOT EXISTS (SELECT 1 FROM settings WHERE key = '${review ? 'general.aegis_review' : 'general.task_dispatch'}' AND value != 'true')
+      AND (a.id IS NULL OR (a.hidden = 0 AND a.status NOT IN ('paused','disabled')))
+      AND EXISTS (SELECT 1 FROM mission_events e WHERE e.workspace_id = m.workspace_id
+        AND e.mission_id = m.id AND e.version = m.version AND e.action = 'approve'
+        AND e.actor = m.approved_by AND e.plan_snapshot = m.plan)
+    THEN CASE WHEN a.id IS NOT NULL
+      AND json_extract(m.plan, '$.project.id') = t.project_id
+      AND json_extract(m.plan, '$.steps[' || mt.step_index || '].agent.id') = worker.id
+      AND json_extract(m.plan, '$.steps[' || mt.step_index || '].agent.name') = t.assigned_to
+      THEN json_array(m.id,m.version,m.revision,mt.step_index,w.tenant_id,p.id,worker.id,a.id,a.config,a.runtime_type)
+      ELSE 'unbound' END
+    ELSE '' END
+    FROM mission_tasks mt
+    LEFT JOIN missions m ON m.workspace_id = mt.workspace_id AND m.id = mt.mission_id
+    LEFT JOIN workspaces w ON w.id = t.workspace_id
+    LEFT JOIN tenants n ON n.id = w.tenant_id
+    LEFT JOIN projects p ON p.workspace_id = w.id AND p.id = t.project_id
+    LEFT JOIN agents worker ON worker.workspace_id = w.id AND worker.name = t.assigned_to
+    LEFT JOIN agents a ON a.workspace_id = w.id AND ${agent}
+    WHERE mt.task_id = t.id), 'standalone')`
+}
+
+function requireCurrentClaim(task: DispatchableTask) {
+  if (task.beforeSend && !task.beforeSend()) throw new Error('Dispatch permission changed')
+}
+
+// Trusted synchronous server-side lookup only. No production grant issuer
+// exists yet. The default scheduler must hold mission work for owner review.
+export type MissionExecutionAuthority = (input: Readonly<{
+  tenant: number; workspace: number; project: number; mission: number; version: number
+  revision: number; step: number; task: number; worker: number; agent: number
+  operation: 'dispatch' | 'review'; route: Readonly<DispatchRoute>
+  session: string | null; gatewayAgent: string | null
+}>) => boolean
+
+// The handshake and local adapter setup can outlive a claim or approval.
+function transportGuard(db: Database.Database, task: DispatchableTask | ReviewableTask,
+  runner: DispatchableTask, route: DispatchRoute, claimId: string, scope: string,
+  authorize?: MissionExecutionAuthority) {
+  const review = runner !== task
+  const status = review ? 'quality_review' : 'in_progress'
+  const snapshot = task.mission_scope ?? 'standalone'
+  const session = sessionTarget(runner.metadata)
+  function permitted() {
+    if (snapshot === 'standalone') return true
+    if (!authorize || snapshot === 'unbound') return false
+    const [mission, version, revision, step, tenant, project, worker, agent, config, runtime] = JSON.parse(snapshot)
+    if (agent !== runner.agent_id || config !== runner.agent_config || runtime !== (runner.agent_runtime_type ?? null)) return false
+    try {
+      return authorize({
+        mission, version, revision, step, tenant, project, worker, agent, workspace: task.workspace_id,
+        task: task.id, operation: review ? 'review' : 'dispatch', route: { ...route }, session,
+        gatewayAgent: route.runtime === 'openclaw' && !session ? resolveGatewayAgentId(runner) : null,
+      }) === true
+    } catch { return false }
+  }
+  return () => {
+    const allowed = permitted()
+    const current = db.prepare(`
+      SELECT t.metadata FROM tasks t WHERE t.id = ? AND t.workspace_id = ? AND t.status = ?
+        AND ${ownerFilter} AND ${scope} = ?
+    `).get(task.id, task.workspace_id, status, claimId, task.assigned_to, snapshot) as { metadata: string } | undefined
+    if (allowed && current && (review || sessionTarget(current.metadata) === session)) return true
+    // No method frame, process or HTTP request was started. Never charge an
+    // attempt, resume an owner hold or release a replacement claim.
+    const next = snapshot !== 'standalone' ? 'awaiting_owner' : review ? 'review' : 'assigned'
+    const message = next === 'awaiting_owner' ? 'Mission execution permission missing or changed. Review before resuming.' : null
+    const update = db.prepare(`UPDATE tasks SET status = ?, updated_at = unixepoch(),
+      error_message = coalesce(?, error_message), metadata = json_remove(metadata, '$.dispatch_claim')
+      WHERE id = ? AND workspace_id = ? AND status = ? AND ${ownerFilter}`)
+      .run(next, message, task.id, task.workspace_id, status, claimId, task.assigned_to)
+    if (update.changes) eventBus.broadcast('task.status_changed', {
+      id: task.id, workspace_id: task.workspace_id, previous_status: status, status: next, error_message: message,
+    })
+    return false
+  }
+}
+
+// A late acknowledgement can supply evidence for manual reconciliation.
+// It must never release the hold or attach evidence to a different attempt.
+function retainLateReceipt(db: Database.Database, task: DispatchableTask, claimId: string, runId: string | null) {
+  if (!runId) return
+  db.prepare(`
+    UPDATE tasks SET metadata = json_set(metadata, '$.dispatch_run_id', ?, '$.async_state', 'confirmed_late')
+    WHERE id = ? AND workspace_id = ? AND status = 'awaiting_owner' AND ${claimFilter}
+      AND json_extract(metadata, '$.async_state') = 'unconfirmed'
+  `).run(runId, task.id, task.workspace_id, claimId)
+}
+
+const uncertainMessage = 'Delivery is unconfirmed. Reconcile this attempt with the destination before resuming. No automatic retry.'
+
+// The original claim survives process death. Never overwrite an owner hold,
+// a later attempt, or a confirmed gateway receipt with an uncertain result.
+function holdUnconfirmed(db: Database.Database, task: { id: number; workspace_id: number },
+  status: 'in_progress' | 'quality_review', claimId: string) {
+  const update = db.prepare(`
+    UPDATE tasks SET status = 'awaiting_owner', error_message = ?, updated_at = ?,
+      metadata = json_set(metadata, '$.async_state', 'unconfirmed', '$.async_reconciliation', 'manual_required')
+    WHERE id = ? AND workspace_id = ? AND status = ? AND ${claimFilter}
+      AND (? = 'quality_review' OR coalesce(json_extract(metadata, '$.async_state'), '') NOT IN ('pending', 'accepted_without_run_id'))
+  `).run(uncertainMessage, Math.floor(Date.now() / 1000), task.id, task.workspace_id, status, claimId, status)
+  if (update.changes) eventBus.broadcast('task.status_changed', {
+    id: task.id, workspace_id: task.workspace_id, previous_status: status,
+    status: 'awaiting_owner', reason: 'dispatch_unconfirmed', error_message: uncertainMessage,
+  })
+  return update.changes > 0
 }
 
 interface ReviewableTask {
+  mission_scope?: string
   id: number
   title: string
   description: string | null
@@ -1482,11 +1552,12 @@ export function parseReviewVerdict(text: string): { status: 'approved' | 'reject
  * Run Aegis quality reviews on tasks in 'review' status.
  * Uses an agent to evaluate the task resolution, then approves or rejects.
  */
-export async function runAegisReviews(): Promise<{ ok: boolean; message: string }> {
+export async function runAegisReviews(authorize?: MissionExecutionAuthority): Promise<{ ok: boolean; message: string }> {
   const db = getDatabase()
 
+  const scope = missionScope(db, true)
   const tasks = db.prepare(`
-    SELECT t.id, t.title, t.description, t.status, t.priority, t.resolution, t.assigned_to, t.workspace_id,
+    SELECT ${scope} AS mission_scope, t.id, t.title, t.description, t.status, t.priority, t.resolution, t.assigned_to, t.workspace_id,
            t.project_id, p.ticket_prefix, t.project_ticket_no, a.config as agent_config
     FROM tasks t
     JOIN workspaces w ON w.id = t.workspace_id
@@ -1494,6 +1565,7 @@ export async function runAegisReviews(): Promise<{ ok: boolean; message: string 
     LEFT JOIN agents a ON a.name = t.assigned_to AND a.workspace_id = t.workspace_id
     WHERE t.status = 'review'
       AND w.isolation = 'shared'
+      AND ${scope} != ''
     ORDER BY t.updated_at ASC
     LIMIT 3
   `).all() as ReviewableTask[]
@@ -1505,9 +1577,12 @@ export async function runAegisReviews(): Promise<{ ok: boolean; message: string 
   const results: Array<{ id: number; verdict: string; error?: string }> = []
 
   for (const task of tasks) {
-    // Move to quality_review to prevent re-processing
-    db.prepare('UPDATE tasks SET status = ?, updated_at = ? WHERE id = ? AND workspace_id = ?')
-      .run('quality_review', Math.floor(Date.now() / 1000), task.id, task.workspace_id)
+    // A previous item in this batch may have awaited a provider while this task changed.
+    const claimId = claimTask(db, task, 'review', {
+      unchanged: 'AND assigned_to IS ? AND (SELECT ' + scope + ' FROM tasks t WHERE t.id = tasks.id) = ?',
+      inputs: [task.assigned_to, task.mission_scope ?? 'standalone'],
+    })
+    if (!claimId) continue
 
     eventBus.broadcast('task.status_changed', {
       id: task.id,
@@ -1516,37 +1591,48 @@ export async function runAegisReviews(): Promise<{ ok: boolean; message: string 
       workspace_id: task.workspace_id,
     })
 
+    let reviewTask: DispatchableTask | undefined
     try {
       const prompt = buildReviewPrompt(task)
       let agentResponse: AgentResponseParsed
 
-      if (!isGatewayAvailable() && isDirectDispatchAvailable()) {
-        // Direct API review through the configured provider, with no gateway required.
-        // Pass through agent_config so Aegis honors per-agent dispatchModel
-        // overrides and routes to the matching provider.
-        const reviewTask: DispatchableTask = {
-          id: task.id, title: task.title, description: task.description,
-          status: 'quality_review', priority: 'high', assigned_to: 'aegis',
-          workspace_id: task.workspace_id, agent_name: 'aegis', agent_id: 0,
-          agent_config: task.agent_config, ticket_prefix: task.ticket_prefix,
-          project_ticket_no: task.project_ticket_no, project_id: null,
-        }
-        agentResponse = await callDirectly(reviewTask, prompt)
+      // The reviewer owns its credentials, model and sandbox independently
+      // of the worker, including when a manual worker submitted the task.
+      const reviewer = db.prepare(`
+        SELECT * FROM agents WHERE name = 'aegis' COLLATE NOCASE AND workspace_id = ?
+      `).get(task.workspace_id) as { id: number; config: string | null; runtime_type?: string } | undefined
+      reviewTask = {
+        id: task.id, title: task.title, description: task.description,
+        status: 'quality_review', priority: 'high', assigned_to: 'aegis',
+        workspace_id: task.workspace_id, agent_name: 'aegis', agent_id: reviewer?.id ?? 0,
+        agent_config: reviewer?.config ?? null, agent_runtime_type: reviewer?.runtime_type,
+        ticket_prefix: task.ticket_prefix, project_ticket_no: task.project_ticket_no, project_id: null,
+      }
+      const route = previewDispatch(reviewTask)
+      reviewTask.beforeSend = transportGuard(db, task, reviewTask, route, claimId, scope, authorize)
+      if (task.mission_scope && task.mission_scope !== 'standalone' && !reviewTask.beforeSend()) continue
+      if (route.blocked) throw new Error(route.reason)
+      if (route.runtime === 'claude' && reviewer?.runtime_type === 'claude' && route.model) {
+        agentResponse = await dispatchViaClaudeSession(reviewTask, prompt, route.model)
+      } else if (route.runtime !== 'openclaw') {
+        agentResponse = await callDirectly(reviewTask, prompt, route)
       } else {
         // Resolve the gateway agent ID from config, falling back to assigned_to or default
-        const reviewAgent = resolveGatewayAgentIdForReview(task)
+        const reviewAgent = reviewer ? resolveGatewayAgentId(reviewTask) : resolveGatewayAgentIdForReview(task)
 
         const invokeParams = {
           message: prompt,
           agentId: reviewAgent,
+          ...(route.model ? { model: route.model } : {}),
           idempotencyKey: `aegis-review-${task.id}-${Date.now()}`,
           deliver: false,
         }
+        reviewTask.transportStarted = true
         const finalPayload = await callOpenClawGateway<any>(
           'agent',
           invokeParams,
           125_000,
-          { expectFinal: true },
+          { expectFinal: true, beforeSend: reviewTask.beforeSend },
         )
         agentResponse = parseAgentResponse(
           finalPayload?.result ? JSON.stringify(finalPayload.result) : JSON.stringify(finalPayload)
@@ -1559,17 +1645,24 @@ export async function runAegisReviews(): Promise<{ ok: boolean; message: string 
 
       const verdict = parseReviewVerdict(agentResponse.text)
 
-      // Insert quality review record (approved|rejected only; blocked is not a quality verdict)
-      if (verdict.status !== 'blocked') {
-        db.prepare(`
-          INSERT INTO quality_reviews (task_id, reviewer, status, notes, workspace_id)
-          VALUES (?, 'aegis', ?, ?, ?)
-        `).run(task.id, verdict.status, verdict.notes, task.workspace_id)
-      }
+      // Commit the verdict only while we still own the review. A worker or
+      // operator may have parked the task while the provider was running.
+      const applyVerdict = db.transaction((transition: () => number) => {
+        if (!transition()) return false
+        if (verdict.status !== 'blocked') {
+          db.prepare(`
+            INSERT INTO quality_reviews (task_id, reviewer, status, notes, workspace_id)
+            VALUES (?, 'aegis', ?, ?, ?)
+          `).run(task.id, verdict.status, verdict.notes, task.workspace_id)
+        }
+        return true
+      })
 
       if (verdict.status === 'approved') {
-        db.prepare('UPDATE tasks SET status = ?, updated_at = ? WHERE id = ? AND workspace_id = ?')
-          .run('done', Math.floor(Date.now() / 1000), task.id, task.workspace_id)
+        if (!applyVerdict(() => db.prepare(`
+          UPDATE tasks SET status = 'done', completed_at = COALESCE(completed_at, unixepoch()), updated_at = unixepoch()
+          WHERE id = ? AND workspace_id = ? AND status = 'quality_review' AND ${claimFilter}
+        `).run(task.id, task.workspace_id, claimId).changes)) continue
 
         eventBus.broadcast('task.status_changed', {
           id: task.id,
@@ -1583,8 +1676,8 @@ export async function runAegisReviews(): Promise<{ ok: boolean; message: string 
         // Not redispatched to the worker; dispatch_attempts is not changed (not a quality failure).
         const now = Math.floor(Date.now() / 1000)
         const blockedError = `Aegis blocked: ${verdict.notes}`
-        db.prepare('UPDATE tasks SET status = ?, error_message = ?, updated_at = ? WHERE id = ? AND workspace_id = ?')
-          .run('awaiting_owner', blockedError, now, task.id, task.workspace_id)
+        if (!applyVerdict(() => db.prepare(`UPDATE tasks SET status = ?, error_message = ?, updated_at = ? WHERE id = ? AND workspace_id = ? AND status = 'quality_review' AND ${claimFilter}`)
+          .run('awaiting_owner', blockedError, now, task.id, task.workspace_id, claimId).changes)) continue
 
         eventBus.broadcast('task.status_changed', {
           id: task.id,
@@ -1609,8 +1702,8 @@ export async function runAegisReviews(): Promise<{ ok: boolean; message: string 
 
         if (newAttempts >= maxAegisRetries) {
           // Too many rejections — move to failed
-          db.prepare('UPDATE tasks SET status = ?, error_message = ?, dispatch_attempts = ?, updated_at = ? WHERE id = ? AND workspace_id = ?')
-            .run('failed', `Aegis rejected ${newAttempts} times. Last: ${verdict.notes}`, newAttempts, now, task.id, task.workspace_id)
+          if (!applyVerdict(() => db.prepare(`UPDATE tasks SET status = ?, error_message = ?, dispatch_attempts = ?, updated_at = ? WHERE id = ? AND workspace_id = ? AND status = 'quality_review' AND ${claimFilter}`)
+            .run('failed', `Aegis rejected ${newAttempts} times. Last: ${verdict.notes}`, newAttempts, now, task.id, task.workspace_id, claimId).changes)) continue
 
           eventBus.broadcast('task.status_changed', {
             id: task.id,
@@ -1623,8 +1716,8 @@ export async function runAegisReviews(): Promise<{ ok: boolean; message: string 
           syncAndEscalateIfFailed(task, 'failed', `Aegis rejected ${newAttempts} times`, newAttempts)
         } else {
           // Requeue to assigned for re-dispatch with feedback
-          db.prepare('UPDATE tasks SET status = ?, error_message = ?, dispatch_attempts = ?, updated_at = ? WHERE id = ? AND workspace_id = ?')
-            .run('assigned', `Aegis rejected: ${verdict.notes}`, newAttempts, now, task.id, task.workspace_id)
+          if (!applyVerdict(() => db.prepare(`UPDATE tasks SET status = ?, error_message = ?, dispatch_attempts = ?, updated_at = ? WHERE id = ? AND workspace_id = ? AND status = 'quality_review' AND ${claimFilter}`)
+            .run('assigned', `Aegis rejected: ${verdict.notes}`, newAttempts, now, task.id, task.workspace_id, claimId).changes)) continue
 
           eventBus.broadcast('task.status_changed', {
             id: task.id,
@@ -1657,12 +1750,19 @@ export async function runAegisReviews(): Promise<{ ok: boolean; message: string 
       results.push({ id: task.id, verdict: verdict.status })
       logger.info({ taskId: task.id, verdict: verdict.status }, 'Aegis review completed')
     } catch (err: any) {
-      const errorMsg = err.message || 'Unknown error'
+      if (reviewTask?.transportStarted && !(err instanceof GatewayNotSentError)) {
+        if (holdUnconfirmed(db, task, 'quality_review', claimId)) {
+          results.push({ id: task.id, verdict: 'error', error: uncertainMessage })
+        }
+        continue
+      }
+      const errorMsg = err?.message || 'Unknown error'
       logger.error({ taskId: task.id, err }, 'Aegis review failed')
 
       // Revert to review so it can be retried
-      db.prepare('UPDATE tasks SET status = ?, updated_at = ? WHERE id = ? AND workspace_id = ?')
-        .run('review', Math.floor(Date.now() / 1000), task.id, task.workspace_id)
+      const update = db.prepare(`UPDATE tasks SET status = ?, updated_at = ? WHERE id = ? AND workspace_id = ? AND status = 'quality_review' AND ${ownerFilter}`)
+        .run('review', Math.floor(Date.now() / 1000), task.id, task.workspace_id, claimId, task.assigned_to)
+      if (!update.changes) continue
 
       eventBus.broadcast('task.status_changed', {
         id: task.id,
@@ -1682,100 +1782,55 @@ export async function runAegisReviews(): Promise<{ ok: boolean; message: string 
 
   return {
     ok: errors === 0,
-    message: `Reviewed ${tasks.length}: ${approved} approved, ${rejected} rejected${blocked ? `, ${blocked} blocked` : ''}${errors ? `, ${errors} error(s)` : ''}`,
+    message: `Reviewed ${results.length}: ${approved} approved, ${rejected} rejected${blocked ? `, ${blocked} blocked` : ''}${errors ? `, ${errors} error(s)` : ''}`,
   }
 }
 
 /**
- * Requeue stale tasks stuck in 'in_progress' whose assigned agent is offline.
- * Prevents tasks from being permanently stuck when agents crash or disconnect.
+ * An offline heartbeat cannot establish non-delivery. Keep confirmed runs
+ * available to the completion reconciler and park uncertain attempts, including
+ * legacy offline tasks that predate claim IDs.
  */
 export async function requeueStaleTasks(): Promise<{ ok: boolean; message: string }> {
   const db = getDatabase()
   const now = Math.floor(Date.now() / 1000)
-  const staleThreshold = now - 10 * 60 // 10 minutes
-  const maxDispatchRetries = 5
-
   const staleTasks = db.prepare(`
-    SELECT t.id, t.title, t.assigned_to, t.dispatch_attempts, t.workspace_id,
-           a.status as agent_status, a.last_seen as agent_last_seen
+    SELECT t.id, t.workspace_id, t.status, t.updated_at, t.metadata, a.status as agent_status
     FROM tasks t
     LEFT JOIN agents a ON a.name = t.assigned_to AND a.workspace_id = t.workspace_id
-    WHERE t.status = 'in_progress'
-      AND t.updated_at < ?
-  `).all(staleThreshold) as Array<{
-    id: number; title: string; assigned_to: string | null; dispatch_attempts: number
-    workspace_id: number; agent_status: string | null; agent_last_seen: number | null
+    WHERE t.status IN ('in_progress', 'quality_review') AND t.updated_at < ?
+      AND t.workspace_id IN (SELECT id FROM workspaces WHERE isolation = 'shared')
+  `).all(now - 600) as Array<{
+    id: number; workspace_id: number; status: 'in_progress' | 'quality_review'; updated_at: number; metadata: string | null; agent_status: string | null
   }>
 
-  if (staleTasks.length === 0) {
-    return { ok: true, message: 'No stale tasks found' }
-  }
-
-  let requeued = 0
-  let failed = 0
-
-  // When MC runs in direct-API mode (no gateway), the agent has no heartbeat
-  // and stays "offline" by design — but tasks still get dispatched via the
-  // configured direct provider. Skip the offline-stale check
-  // entirely in that mode, otherwise every task is failed after 5 cycles
-  // before any direct-API dispatch can run.
-  const directApiSkipsStaleCheck = !isGatewayAvailable() && isDirectDispatchAvailable()
-
+  let held = 0
   for (const task of staleTasks) {
-    if (directApiSkipsStaleCheck) continue
-    // Only requeue if the agent is offline or unknown
-    const agentOffline = !task.agent_status || task.agent_status === 'offline'
-    if (!agentOffline) continue
-
-    const newAttempts = (task.dispatch_attempts ?? 0) + 1
-
-    if (newAttempts >= maxDispatchRetries) {
-      db.prepare('UPDATE tasks SET status = ?, error_message = ?, dispatch_attempts = ?, updated_at = ? WHERE id = ? AND workspace_id = ?')
-        .run('failed', `Task stuck in_progress ${newAttempts} times — agent "${task.assigned_to}" offline. Moved to failed.`, newAttempts, now, task.id, task.workspace_id)
-
-      eventBus.broadcast('task.status_changed', {
-        id: task.id,
-        status: 'failed',
-        previous_status: 'in_progress',
-        error_message: `Stale task — agent offline after ${newAttempts} attempts`,
-        reason: 'stale_task_max_retries',
-        workspace_id: task.workspace_id,
-      })
-
-      syncAndEscalateIfFailed(task as any, 'failed', `Task stuck in_progress ${newAttempts} times`, newAttempts)
-      failed++
+    const metadata = safeParseMetadata(task.metadata)
+    if (task.status === 'quality_review') {
+      // Only recover claimed reviews. Prior receipts belong to the work under review.
+      if (!metadata.dispatch_claim) continue
     } else {
-      db.prepare('UPDATE tasks SET status = ?, error_message = ?, dispatch_attempts = ?, updated_at = ? WHERE id = ? AND workspace_id = ?')
-        .run('assigned', `Requeued: agent "${task.assigned_to}" went offline while task was in_progress`, newAttempts, now, task.id, task.workspace_id)
-
-      // Add a comment explaining the requeue
-      db.prepare(`
-        INSERT INTO comments (task_id, author, content, created_at, workspace_id)
-        VALUES (?, 'scheduler', ?, ?, ?)
-      `).run(task.id, `Task requeued (attempt ${newAttempts}/${maxDispatchRetries}): agent "${task.assigned_to}" went offline while task was in_progress.`, now, task.workspace_id)
-
-      eventBus.broadcast('task.status_changed', {
-        id: task.id,
-        status: 'assigned',
-        previous_status: 'in_progress',
-        error_message: `Agent "${task.assigned_to}" went offline`,
-        reason: 'stale_task_requeue',
-        workspace_id: task.workspace_id,
-      })
-      syncAndEscalateIfFailed(task as any, 'assigned')
-
-      requeued++
+      if (metadata.async_state === 'pending' || metadata.async_state === 'accepted_without_run_id') continue
+      if (!metadata.dispatch_claim && task.agent_status && task.agent_status !== 'offline') continue
     }
+    // Compare the entire snapshot so a receipt, heartbeat or replacement
+    // claim that arrived after the stale read always wins.
+    const update = db.prepare(`
+      UPDATE tasks SET status = 'awaiting_owner', error_message = ?, updated_at = ?,
+        metadata = json_set(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,
+          '$.async_state', 'unconfirmed', '$.async_reconciliation', 'manual_required')
+      WHERE id = ? AND workspace_id = ? AND status = ? AND updated_at = ? AND metadata IS ?
+        AND workspace_id IN (SELECT id FROM workspaces WHERE isolation = 'shared')
+    `).run(uncertainMessage, now, task.id, task.workspace_id, task.status, task.updated_at, task.metadata)
+    if (!update.changes) continue
+    held++
+    eventBus.broadcast('task.status_changed', {
+      id: task.id, workspace_id: task.workspace_id, previous_status: task.status,
+      status: 'awaiting_owner', reason: 'dispatch_unconfirmed', error_message: uncertainMessage,
+    })
   }
-
-  const total = requeued + failed
-  return {
-    ok: true,
-    message: total === 0
-      ? `Found ${staleTasks.length} stale task(s) but agents still online`
-      : `Requeued ${requeued}, failed ${failed} of ${staleTasks.length} stale task(s)`,
-  }
+  return { ok: true, message: `Held ${held} of ${staleTasks.length} stale tasks for reconciliation` }
 }
 
 /**
@@ -1784,14 +1839,21 @@ export async function requeueStaleTasks(): Promise<{ ok: boolean; message: strin
  * must never claim their tasks (issue #921). Filtered in SQL so opted-out
  * tasks cannot occupy the LIMIT window and starve other agents.
  */
-export const EXTERNAL_DISPATCH_MODELS = ['manual', 'external', 'none'] as const
 export const EXTERNAL_DISPATCH_OPT_OUT_SQL = `COALESCE(LOWER(CASE WHEN json_valid(a.config) THEN json_extract(a.config, '$.dispatchModel') END), '') NOT IN (${EXTERNAL_DISPATCH_MODELS.map(m => `'${m}'`).join(', ')})`
 
-export async function dispatchAssignedTasks(): Promise<{ ok: boolean; message: string }> {
+function sessionTarget(metadata?: string | null): string | null {
+  try {
+    const target = JSON.parse(metadata || '{}')?.target_session
+    return typeof target === 'string' && target ? target : null
+  } catch { return null }
+}
+
+export async function dispatchAssignedTasks(authorize?: MissionExecutionAuthority): Promise<{ ok: boolean; message: string }> {
   const db = getDatabase()
 
+  const scope = missionScope(db, false)
   const tasks = db.prepare(`
-    SELECT t.*, a.name as agent_name, a.id as agent_id, a.config as agent_config,
+    SELECT ${scope} AS mission_scope, t.*, a.name as agent_name, a.id as agent_id, a.config as agent_config,
            a.runtime_type as agent_runtime_type,
            p.ticket_prefix, t.project_ticket_no
     FROM tasks t
@@ -1802,6 +1864,7 @@ export async function dispatchAssignedTasks(): Promise<{ ok: boolean; message: s
       AND w.isolation = 'shared'
       AND t.assigned_to IS NOT NULL
       AND ${EXTERNAL_DISPATCH_OPT_OUT_SQL}
+      AND ${scope} != ''
     ORDER BY
       CASE t.priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END ASC,
       t.created_at ASC
@@ -1812,30 +1875,60 @@ export async function dispatchAssignedTasks(): Promise<{ ok: boolean; message: s
     return { ok: true, message: 'No assigned tasks to dispatch' }
   }
 
-  // Parse JSON tags column
-  for (const task of tasks) {
-    if (typeof task.tags === 'string') {
-      try { task.tags = JSON.parse(task.tags as string) } catch { task.tags = undefined }
-    }
-  }
-
   const results: Array<{ id: number; success: boolean; error?: string }> = []
-  const now = Math.floor(Date.now() / 1000)
 
-  for (const task of tasks) {
+  for (const candidate of tasks) {
+    // Earlier transports may have taken minutes. Refresh ownership, model and
+    // target together before the synchronous claim, even when status is unchanged.
+    const [task] = db.prepare(`
+      SELECT ${scope} AS mission_scope, t.*, a.name as agent_name, a.id as agent_id, a.config as agent_config,
+             a.runtime_type as agent_runtime_type, p.ticket_prefix
+      FROM tasks t JOIN agents a ON a.name = t.assigned_to AND a.workspace_id = t.workspace_id
+      JOIN workspaces w ON w.id = t.workspace_id
+      LEFT JOIN projects p ON p.id = t.project_id AND p.workspace_id = t.workspace_id
+      WHERE t.id = ? AND t.workspace_id = ? AND t.status = 'assigned'
+        AND w.isolation = 'shared' AND ${EXTERNAL_DISPATCH_OPT_OUT_SQL}
+    `).all(candidate.id, candidate.workspace_id) as DispatchableTask[]
+    if (!task || task.mission_scope !== candidate.mission_scope) continue
+    if (typeof task.tags === 'string') {
+      try { task.tags = JSON.parse(task.tags) } catch { task.tags = undefined }
+    }
+    const targetSession = sessionTarget(task.metadata)
+    const route = previewDispatch(task, !!targetSession)
+    // A CLI probe can outlast an edit in another process. Claim or park only
+    // the exact assignment and route inputs that were just resolved.
+    const unchanged = `AND (SELECT ${scope} FROM tasks t WHERE t.id = tasks.id) = ? AND assigned_to = ? AND metadata IS ? AND title IS ? AND description IS ?
+      AND priority IS ? AND estimated_hours IS ? AND EXISTS (
+        SELECT 1 FROM agents a JOIN workspaces w ON w.id = a.workspace_id
+        WHERE a.workspace_id = tasks.workspace_id AND w.isolation = 'shared'
+          AND a.id = ? AND a.name = tasks.assigned_to AND a.config IS ? AND a.runtime_type IS ?
+      )`
+    const inputs = [task.mission_scope ?? 'standalone', task.assigned_to, task.metadata ?? null, task.title, task.description, task.priority,
+      task.estimated_hours ?? null, task.agent_id, task.agent_config, task.agent_runtime_type ?? null]
+    if (route.blocked) {
+      // No transport attempt. Do not spend retry budget or displace an owner hold.
+      const parked = db.prepare(`
+        UPDATE tasks SET status = ?, error_message = ?, updated_at = ?
+        WHERE id = ? AND workspace_id = ? AND status = 'assigned' ${unchanged}
+      `).run('awaiting_owner', route.reason, Math.floor(Date.now() / 1000), task.id, task.workspace_id, ...inputs)
+      if (parked.changes) {
+        eventBus.broadcast('task.status_changed', {
+          id: task.id, workspace_id: task.workspace_id, previous_status: 'assigned',
+          status: 'awaiting_owner', reason: 'dispatch_configuration', error_message: route.reason,
+        })
+        results.push({ id: task.id, success: false, error: route.reason })
+      }
+      continue
+    }
+
     // Atomically claim the task: only flip to in_progress if it is still
     // 'assigned'. If two dispatchers race (e.g. concurrent scheduler ticks or
     // multiple workers polling), exactly one UPDATE reports changes=1 and the
     // loser skips this task — preventing double-dispatch (issue/PR #698).
-    const claim = db
-      .prepare("UPDATE tasks SET status = ?, updated_at = ? WHERE id = ? AND status = 'assigned' AND workspace_id = ?")
-      .run('in_progress', now, task.id, task.workspace_id)
-
-    if (claim.changes === 0) {
-      // Another dispatcher won the race (or the task was cancelled between
-      // SELECT and UPDATE). Skip silently — no event, no activity, no work.
-      continue
-    }
+    const claimId = claimTask(db, task, 'assigned', { unchanged, inputs })
+    if (!claimId) continue
+    task.beforeSend = transportGuard(db, task, task, route, claimId, scope, authorize)
+    if (task.mission_scope && task.mission_scope !== 'standalone' && !task.beforeSend()) continue
 
     eventBus.broadcast('task.status_changed', {
       id: task.id,
@@ -1865,33 +1958,21 @@ export async function dispatchAssignedTasks(): Promise<{ ok: boolean; message: s
 
       const prompt = buildTaskPrompt(task, rejectionFeedback)
 
-      // Check if task has a target session specified in metadata
+      const current = db.prepare('SELECT metadata FROM tasks WHERE id = ? AND workspace_id = ?')
+        .get(task.id, task.workspace_id) as { metadata: string | null } | undefined
+      if (sessionTarget(current?.metadata) !== targetSession) throw new Error('Task target changed while claiming dispatch.')
       const taskMeta = (() => {
-        try {
-          const row = db.prepare('SELECT metadata FROM tasks WHERE id = ? AND workspace_id = ?')
-            .get(task.id, task.workspace_id) as { metadata: string } | undefined
-          return row?.metadata ? JSON.parse(row.metadata) : {}
-        } catch { return {} }
+        try { return JSON.parse(current?.metadata || '{}') || {} } catch { return {} }
       })()
-      const targetSession: string | null = typeof taskMeta?.target_session === 'string' && taskMeta.target_session
-        ? taskMeta.target_session
-        : null
-
       let agentResponse: AgentResponseParsed
-      const useDirectApi = !isGatewayAvailable() && isDirectDispatchAvailable()
-
-      if (String(task.agent_runtime_type || '').toLowerCase() === 'claude') {
-        // #602: explicit opt-in per-agent Claude Code session dispatch. This
-        // branch deliberately outranks gateway availability, target_session,
-        // and callDirectly — a claude-runtime agent never falls back to a
-        // less restrictive provider; failures surface as dispatch failures.
-        agentResponse = await dispatchViaClaudeSession(task, prompt)
-      } else if (useDirectApi && !targetSession) {
-        // Direct API dispatch — provider chosen by `dispatchModel`. No gateway needed.
-        agentResponse = await callDirectly(task, prompt)
+      if (route.runtime === 'claude' && task.agent_runtime_type?.toLowerCase() === 'claude' && route.model) {
+        agentResponse = await dispatchViaClaudeSession(task, prompt, route.model)
+      } else if (route.runtime !== 'openclaw') {
+        agentResponse = await callDirectly(task, prompt, route)
       } else if (targetSession) {
         // Dispatch to a specific existing session via chat.send
         logger.info({ taskId: task.id, targetSession, agent: task.agent_name }, 'Dispatching task to targeted session')
+        task.transportStarted = true
         const sendResult = await callOpenClawGateway<any>(
           'chat.send',
           {
@@ -1901,6 +1982,7 @@ export async function dispatchAssignedTasks(): Promise<{ ok: boolean; message: s
             deliver: false,
           },
           125_000,
+          { beforeSend: task.beforeSend },
         )
         const status = String(sendResult?.status || '').toLowerCase()
         if (status !== 'started' && status !== 'ok' && status !== 'in_flight' && status !== 'accepted') {
@@ -1924,8 +2006,12 @@ export async function dispatchAssignedTasks(): Promise<{ ok: boolean; message: s
           async_state: asyncState,
           async_dispatched_at: Math.floor(Date.now() / 1000),
         }
-        db.prepare('UPDATE tasks SET metadata = ?, updated_at = ? WHERE id = ? AND workspace_id = ?')
-          .run(JSON.stringify(pendingMeta), Math.floor(Date.now() / 1000), task.id, task.workspace_id)
+        const update = db.prepare(`UPDATE tasks SET metadata = ?, updated_at = ? WHERE id = ? AND workspace_id = ? AND status = 'in_progress' AND ${claimFilter}`)
+          .run(JSON.stringify(pendingMeta), Math.floor(Date.now() / 1000), task.id, task.workspace_id, claimId)
+        if (!update.changes) {
+          retainLateReceipt(db, task, claimId, dispatchRunId)
+          continue
+        }
 
         eventBus.broadcast('task.updated', {
           id: task.id,
@@ -1954,21 +2040,22 @@ export async function dispatchAssignedTasks(): Promise<{ ok: boolean; message: s
       } else {
         // Step 1: Invoke via gateway (new session)
         const gatewayAgentId = resolveGatewayAgentId(task)
-        const dispatchModel = resolveTaskDispatchModelOverride(task)
+        const dispatchModel = route.model
         const invokeParams: Record<string, unknown> = {
           message: prompt,
           agentId: gatewayAgentId,
           idempotencyKey: `task-dispatch-${task.id}-${Date.now()}`,
           deliver: false,
         }
-        // Route to appropriate model tier based on task complexity.
         // null = no override, agent uses its own configured default model.
         if (dispatchModel) invokeParams.model = dispatchModel
 
+        task.transportStarted = true
         const acceptedPayload = await callOpenClawGateway<any>(
           'agent',
           invokeParams,
           AGENT_DISPATCH_ACCEPT_TIMEOUT_MS,
+          { beforeSend: task.beforeSend },
         )
         const status = String(acceptedPayload?.status || '').toLowerCase()
         if (status && !['started', 'ok', 'in_flight', 'accepted'].includes(status)) {
@@ -1994,8 +2081,12 @@ export async function dispatchAssignedTasks(): Promise<{ ok: boolean; message: s
           async_state: asyncState,
           async_dispatched_at: Math.floor(Date.now() / 1000),
         }
-        db.prepare('UPDATE tasks SET metadata = ?, updated_at = ? WHERE id = ? AND workspace_id = ?')
-          .run(JSON.stringify(pendingMeta), Math.floor(Date.now() / 1000), task.id, task.workspace_id)
+        const update = db.prepare(`UPDATE tasks SET metadata = ?, updated_at = ? WHERE id = ? AND workspace_id = ? AND status = 'in_progress' AND ${claimFilter}`)
+          .run(JSON.stringify(pendingMeta), Math.floor(Date.now() / 1000), task.id, task.workspace_id, claimId)
+        if (!update.changes) {
+          retainLateReceipt(db, task, claimId, dispatchRunId)
+          continue
+        }
 
         eventBus.broadcast('task.updated', {
           id: task.id,
@@ -2044,9 +2135,11 @@ export async function dispatchAssignedTasks(): Promise<{ ok: boolean; message: s
       }
 
       // Update task: status → review, set outcome
-      db.prepare(`
-        UPDATE tasks SET status = ?, outcome = ?, resolution = ?, metadata = ?, updated_at = ? WHERE id = ? AND workspace_id = ?
-      `).run('review', 'success', truncated, JSON.stringify(existingMeta), Math.floor(Date.now() / 1000), task.id, task.workspace_id)
+      const completion = db.prepare(`
+        UPDATE tasks SET status = ?, outcome = ?, resolution = ?, metadata = ?, updated_at = ?
+        WHERE id = ? AND workspace_id = ? AND status = 'in_progress' AND ${claimFilter}
+      `).run('review', 'success', truncated, JSON.stringify(existingMeta), Math.floor(Date.now() / 1000), task.id, task.workspace_id, claimId)
+      if (!completion.changes) continue
 
       // Add a comment from the agent with the full response
       db.prepare(`
@@ -2090,7 +2183,13 @@ export async function dispatchAssignedTasks(): Promise<{ ok: boolean; message: s
       results.push({ id: task.id, success: true })
       logger.info({ taskId: task.id, agent: task.agent_name }, 'Task dispatched and completed')
     } catch (err: any) {
-      const errorMsg = err.message || 'Unknown error'
+      if (task.transportStarted && !(err instanceof GatewayNotSentError)) {
+        if (holdUnconfirmed(db, task, 'in_progress', claimId)) {
+          results.push({ id: task.id, success: false, error: uncertainMessage })
+        }
+        continue
+      }
+      const errorMsg = err?.message || 'Unknown error'
       logger.error({ taskId: task.id, agent: task.agent_name, err }, 'Task dispatch failed')
 
       // Increment dispatch_attempts and decide next status
@@ -2102,8 +2201,9 @@ export async function dispatchAssignedTasks(): Promise<{ ok: boolean; message: s
       if (newAttempts >= maxDispatchRetries) {
         const failureMessage = `Dispatch failed ${newAttempts} times. Last: ${errorMsg.substring(0, 5000)}`
         // Too many failures — move to failed
-        db.prepare('UPDATE tasks SET status = ?, error_message = ?, dispatch_attempts = ?, updated_at = ? WHERE id = ? AND workspace_id = ?')
-          .run('failed', failureMessage, newAttempts, Math.floor(Date.now() / 1000), task.id, task.workspace_id)
+        const update = db.prepare(`UPDATE tasks SET status = ?, error_message = ?, dispatch_attempts = ?, updated_at = ? WHERE id = ? AND workspace_id = ? AND status = 'in_progress' AND ${ownerFilter}`)
+          .run('failed', failureMessage, newAttempts, Math.floor(Date.now() / 1000), task.id, task.workspace_id, claimId, task.assigned_to)
+        if (!update.changes) continue
 
         eventBus.broadcast('task.status_changed', {
           id: task.id,
@@ -2116,8 +2216,9 @@ export async function dispatchAssignedTasks(): Promise<{ ok: boolean; message: s
         syncAndEscalateIfFailed(task, 'failed', `Dispatch failed ${newAttempts} times`, newAttempts)
       } else {
         // Revert to assigned so it can be retried on the next tick
-        db.prepare('UPDATE tasks SET status = ?, error_message = ?, dispatch_attempts = ?, updated_at = ? WHERE id = ? AND workspace_id = ?')
-          .run('assigned', errorMsg.substring(0, 5000), newAttempts, Math.floor(Date.now() / 1000), task.id, task.workspace_id)
+        const update = db.prepare(`UPDATE tasks SET status = ?, error_message = ?, dispatch_attempts = ?, updated_at = ? WHERE id = ? AND workspace_id = ? AND status = 'in_progress' AND ${ownerFilter}`)
+          .run('assigned', errorMsg.substring(0, 5000), newAttempts, Math.floor(Date.now() / 1000), task.id, task.workspace_id, claimId, task.assigned_to)
+        if (!update.changes) continue
 
         eventBus.broadcast('task.status_changed', {
           id: task.id,

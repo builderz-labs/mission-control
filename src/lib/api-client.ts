@@ -1,3 +1,5 @@
+import { announceSessionChange } from './session-notice'
+
 /**
  * API client with global 401 / 403 / network handling.
  *
@@ -101,8 +103,15 @@ export async function apiFetch<T = unknown>(
     )
   }
 
+  if (path === '/api/auth/logout' && rest.method === 'POST' && response.ok && typeof window !== 'undefined') {
+    announceSessionChange()
+    window.dispatchEvent(new Event('mc:logout'))
+  }
+
   // 401 — emit event, optionally redirect, always throw
   if (response.status === 401) {
+    // A superseded response must not expire a newer login.
+    rest.signal?.throwIfAborted()
     emitAuthExpired({ path, status: 401 })
     if (redirectOnUnauthenticated) redirectToLogin()
     throw new ApiError('UNAUTHENTICATED', 401, 'Authentication required')

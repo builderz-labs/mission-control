@@ -1,8 +1,9 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
+import { useMissionControl } from '@/store'
 import { useSmartPoll } from '@/lib/use-smart-poll'
 
 interface AuditEvent {
@@ -93,6 +94,16 @@ const actionIcons: Record<string, string> = {
 }
 
 export function AuditTrailPanel() {
+  const user = useMissionControl(state => state.currentUser)
+  const tenant = useMissionControl(state => state.activeTenant?.id)
+  const t = useTranslations('auditTrail')
+  if (!user) return null
+  if (user.role !== 'admin') return <div role="alert">{t('adminRequired')}</div>
+  const scope = JSON.stringify([user.id, user.role, user.workspace_id, user.tenant_id, tenant])
+  return <AuditTrailContent key={scope} />
+}
+
+function AuditTrailContent() {
   const t = useTranslations('auditTrail')
 
   const actionLabels: Record<string, string> = {
@@ -120,10 +131,12 @@ export function AuditTrailPanel() {
   const [filter, setFilter] = useState({ action: '', actor: '' })
   const [page, setPage] = useState(0)
   const limit = 50
+  const latest = useRef(0)
+  const previous = useRef({ filter, page })
 
   const fetchEvents = useCallback(async () => {
+    const request = ++latest.current
     try {
-      setError(null)
       const params = new URLSearchParams()
       if (filter.action) params.append('action', filter.action)
       if (filter.actor) params.append('actor', filter.actor)
@@ -131,6 +144,7 @@ export function AuditTrailPanel() {
       params.append('offset', (page * limit).toString())
 
       const res = await fetch(`/api/audit?${params}`)
+      if (request !== latest.current) return
       if (!res.ok) {
         if (res.status === 403) {
           setError(t('adminRequired'))
@@ -139,16 +153,24 @@ export function AuditTrailPanel() {
         throw new Error(t('failedFetch'))
       }
       const data = await res.json()
+      if (request !== latest.current) return
+      setError(null)
       setEvents(data.events)
       setTotal(data.total)
     } catch (err: any) {
-      setError(err.message)
+      if (request === latest.current) setError(err.message)
     } finally {
-      setLoading(false)
+      if (request === latest.current) setLoading(false)
     }
   }, [filter, page, t])
 
-  useEffect(() => { fetchEvents() }, [fetchEvents])
+  // Smart polling owns bootstrap. Query changes also refresh while disconnected.
+  useEffect(() => {
+    if (previous.current.filter === filter && previous.current.page === page) return
+    previous.current = { filter, page }
+    setLoading(true)
+    void fetchEvents()
+  }, [filter, page, fetchEvents])
   useSmartPoll(fetchEvents, 30000, { pauseWhenDisconnected: true })
 
   const totalPages = Math.ceil(total / limit)
@@ -196,7 +218,8 @@ export function AuditTrailPanel() {
     return (
       <div className="p-6">
         <div className="rounded-lg bg-red-500/10 border border-red-500/20 p-4 text-sm text-red-400">
-          {error}
+          <span role="alert">{error}</span>
+          <Button variant="ghost" onClick={fetchEvents}>{t('refresh')}</Button>
         </div>
       </div>
     )
@@ -211,7 +234,10 @@ export function AuditTrailPanel() {
           <p className="text-xs text-muted-foreground mt-0.5">{t('eventsLogged', { count: total })}</p>
         </div>
         <Button
-          onClick={() => { setPage(0); fetchEvents() }}
+          onClick={() => {
+            if (page === 0) void fetchEvents()
+            else setPage(0)
+          }}
           variant="ghost"
           size="xs"
         >

@@ -1,9 +1,11 @@
 'use client'
 
+import { TaskLane, TASK_LANE_THRESHOLD } from './task-lane'
 import { useTranslations } from 'next-intl'
-import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
+import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { useMissionControl } from '@/store'
+import { useSharedRead } from '@/lib/use-shared-read'
 import { useSmartPoll } from '@/lib/use-smart-poll'
 import { apiFetch, ApiError } from '@/lib/api-client'
 import { countCommentsDeep } from '@/lib/comment-utils'
@@ -93,15 +95,15 @@ interface MentionOption {
 }
 
 const STATUS_COLUMN_KEYS = [
-  { key: 'backlog', titleKey: 'colBacklog', color: 'bg-slate-500/20 text-slate-400' },
-  { key: 'inbox', titleKey: 'colInbox', color: 'bg-secondary text-foreground' },
-  { key: 'assigned', titleKey: 'colAssigned', color: 'bg-blue-500/20 text-blue-400' },
-  { key: 'awaiting_owner', titleKey: 'colAwaitingOwner', color: 'bg-orange-500/20 text-orange-400' },
-  { key: 'in_progress', titleKey: 'colInProgress', color: 'bg-yellow-500/20 text-yellow-400' },
-  { key: 'review', titleKey: 'colReview', color: 'bg-purple-500/20 text-purple-400' },
-  { key: 'quality_review', titleKey: 'colQualityReview', color: 'bg-indigo-500/20 text-indigo-400' },
-  { key: 'done', titleKey: 'colDone', color: 'bg-green-500/20 text-green-400' },
-  { key: 'failed', titleKey: 'colFailed', color: 'bg-red-500/20 text-red-400' },
+  { key: 'backlog', titleKey: 'colBacklog' },
+  { key: 'inbox', titleKey: 'colInbox' },
+  { key: 'assigned', titleKey: 'colAssigned' },
+  { key: 'awaiting_owner', titleKey: 'colAwaitingOwner' },
+  { key: 'in_progress', titleKey: 'colInProgress' },
+  { key: 'review', titleKey: 'colReview' },
+  { key: 'quality_review', titleKey: 'colQualityReview' },
+  { key: 'done', titleKey: 'colDone' },
+  { key: 'failed', titleKey: 'colFailed' },
 ]
 
 const AWAITING_OWNER_KEYWORDS = [
@@ -162,10 +164,11 @@ function useAgentSessions(agentName: string | undefined) {
 }
 
 const priorityColors: Record<string, string> = {
-  low: 'border-l-green-500',
-  medium: 'border-l-yellow-500',
-  high: 'border-l-orange-500',
-  critical: 'border-l-red-500',
+  low: 'bg-green-500',
+  medium: 'bg-yellow-500',
+  high: 'bg-orange-500',
+  critical: 'bg-red-500',
+  urgent: 'bg-red-500',
 }
 
 function useMentionTargets() {
@@ -301,6 +304,7 @@ function MentionTextarea({
             return
           }
           if (e.key === 'Escape') {
+            e.stopPropagation()
             setOpen(false)
           }
         }}
@@ -363,19 +367,20 @@ function DunkItButton({ taskId, onDunked }: { taskId: number; onDunked: (id: num
 
   return (
     <button
+      className="ml-auto hover:underline"
       onClick={handleClick}
       disabled={phase !== 'idle' && phase !== 'error'}
       title={t('dunkIt')}
       style={{
         padding: '2px 8px',
-        fontSize: '11px',
+        fontSize: '0.6875rem',
+        minHeight: '24px',
         borderRadius: '4px',
-        border: '1px solid',
+        border: 'none',
         cursor: phase === 'idle' ? 'pointer' : 'default',
         transition: 'all 0.3s ease',
         transform: phase === 'success' ? 'scale(1.15)' : phase === 'dismissing' ? 'scale(0.8) translateY(-10px)' : 'scale(1)',
         opacity: phase === 'dismissing' ? 0 : 1,
-        borderColor: phase === 'success' ? 'rgb(34 197 94 / 0.5)' : phase === 'error' ? 'rgb(239 68 68 / 0.5)' : 'hsl(var(--border))',
         backgroundColor: phase === 'success' ? 'rgb(34 197 94 / 0.15)' : phase === 'error' ? 'rgb(239 68 68 / 0.15)' : 'transparent',
         color: phase === 'success' ? 'rgb(34 197 94)' : phase === 'error' ? 'rgb(239 68 68)' : 'inherit',
       }}
@@ -392,25 +397,44 @@ interface SpawnFormData {
   timeoutSeconds: number
 }
 
-export function TaskBoardPanel() {
+// Smart polling owns the mount read. Changes to the query or account still
+// need an immediate read, including while live events pause interval polling.
+function useRefreshOnChange(read: () => Promise<void>, scope: string) {
+  const previous = useRef({ read, scope })
+  useEffect(() => {
+    if (previous.current.read === read && previous.current.scope === scope) return
+    previous.current = { read, scope }
+    void read()
+  }, [read, scope])
+}
+
+function useTaskScope() {
+  const { activeTenant, currentUser } = useMissionControl()
+  return [activeTenant?.id, currentUser?.tenant_id, currentUser?.workspace_id, currentUser?.id].join(':')
+}
+
+export function TaskBoardPanel({ autoRefresh = true }: { autoRefresh?: boolean } = {}) {
   const t = useTranslations('taskBoard')
   const statusColumns = STATUS_COLUMN_KEYS.map(col => ({ ...col, title: t(col.titleKey as any) }))
   const { tasks: storeTasks, setTasks: storeSetTasks, selectedTask, setSelectedTask, activeProject, availableModels, spawnRequests, addSpawnRequest, updateSpawnRequest, dashboardMode } = useMissionControl()
   const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()
-  const [agents, setAgents] = useState<Agent[]>([])
-  const [projects, setProjects] = useState<Project[]>([])
   const [projectFilter, setProjectFilter] = useState<string>(
     activeProject ? String(activeProject.id) : 'all'
   )
-  const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [aegisMap, setAegisMap] = useState<Record<number, boolean>>({})
   const [draggedTask, setDraggedTask] = useState<Task | null>(null)
-  const [showCreateModal, setShowCreateModal] = useState(false)
+  const [notice, setNotice] = useState<{ scope: string; text: string } | null>(null)
+  const [createScope, setCreateScope] = useState<string | null>(null)
+  const [created, setCreated] = useState<{ scope: string; id: number } | null>(null)
   const [showProjectManager, setShowProjectManager] = useState(false)
   const [editingTask, setEditingTask] = useState<Task | null>(null)
+  const [renderAll, setRenderAll] = useState(false)
+  const nav = useTranslations('nav')
+  const actionsToggle = useRef<HTMLButtonElement>(null)
+  const [actionsOpen, setActionsOpen] = useState(false)
   const [showSpawnForm, setShowSpawnForm] = useState(false)
   const [spawnFormData, setSpawnFormData] = useState<SpawnFormData>({
     task: '',
@@ -423,7 +447,17 @@ export function TaskBoardPanel() {
   const [gnapSyncing, setGnapSyncing] = useState(false)
   const isLocal = dashboardMode === 'local'
   const dragCounter = useRef(0)
-  const selectedTaskIdFromUrl = Number.parseInt(searchParams.get('taskId') || '', 10)
+  const taskParam = searchParams.get('taskId')
+  const selectedTaskIdFromUrl = taskParam && /^[1-9]\d*$/.test(taskParam) ? Number(taskParam) : null
+  const boardRef = useRef<HTMLDivElement>(null)
+  const revealLane = (index: number) => {
+    const board = boardRef.current
+    const lane = board?.children[index]
+    if (!board || !lane) return
+    board.scrollLeft += lane.getBoundingClientRect().left - board.getBoundingClientRect().left
+    lane.querySelector('h3')?.focus({ preventScroll: true })
+  }
+
 
   const updateTaskUrl = useCallback((taskId: number | null, mode: 'push' | 'replace' = 'push') => {
     const params = new URLSearchParams(searchParams.toString())
@@ -447,69 +481,70 @@ export function TaskBoardPanel() {
     aegisApproved: Boolean(aegisMap[t.id])
   }))
 
-  // Fetch tasks, agents, and projects
+  const scope = useTaskScope()
+  const showCreateModal = createScope === scope
+  useEffect(() => {
+    setCreateScope(null)
+    setNotice(null)
+    setCreated(null)
+  }, [scope])
+  const queryKey = `${scope}/${projectFilter}`
+  const sseConnected = useMissionControl(state => state.connection.sseConnected)
+  const interval = autoRefresh && !sseConnected ? 30000 : null
+  const path = projectFilter === 'all' ? '/api/tasks' : `/api/tasks?project_id=${encodeURIComponent(projectFilter)}`
+  const { data: taskData, error: taskError, refresh: refreshTasks } = useSharedRead<{ tasks?: Task[] }>(path, interval)
+  const { data: agentData, error: agentError, refresh: refreshAgents } = useSharedRead<{ agents?: Agent[] }>('/api/agents', interval)
+  const { data: projectData, error: projectError, refresh: refreshProjects } = useSharedRead<{ projects?: Project[] }>('/api/projects', interval)
+  const agents = agentData?.agents ?? []
+  const projects = projectData?.projects ?? []
+  const [loaded, setLoaded] = useState<{ key: string; data: typeof taskData } | null>(null)
+
   const fetchData = useCallback(async () => {
-    try {
-      setError(null)
-
-      const tasksQuery = new URLSearchParams()
-      if (projectFilter !== 'all') {
-        tasksQuery.set('project_id', projectFilter)
-      }
-      const tasksUrl = tasksQuery.toString() ? `/api/tasks?${tasksQuery.toString()}` : '/api/tasks'
-
-      let tasksData: { tasks?: Task[] }
-      let agentsData: { agents?: Agent[] }
-      let projectsData: { projects?: Project[] }
-      try {
-        [tasksData, agentsData, projectsData] = await Promise.all([
-          apiFetch<{ tasks?: Task[] }>(tasksUrl),
-          apiFetch<{ agents?: Agent[] }>('/api/agents'),
-          apiFetch<{ projects?: Project[] }>('/api/projects'),
-        ])
-      } catch (err) {
-        // Preserve the original aggregate error message regardless of which call failed.
-        // apiFetch already handled the 401 redirect for UNAUTHENTICATED before throwing.
-        if (err instanceof ApiError) throw new Error('Failed to fetch data')
-        throw err
-      }
-
-      const tasksList = tasksData.tasks || []
-      const taskIds = tasksList.map((task: Task) => task.id)
-
-      // Render primary board data first; hydrate Aegis approvals in background.
-      storeSetTasks(tasksList)
-      setAgents(agentsData.agents || [])
-      setProjects(projectsData.projects || [])
-
-      if (taskIds.length > 0) {
-        apiFetch<{ latest?: Record<string, { reviewer?: string; status?: string }> }>(`/api/quality-review?taskIds=${taskIds.join(',')}`)
-          .then((reviewData) => {
-            const latest = reviewData?.latest || {}
-            const newAegisMap: Record<number, boolean> = Object.fromEntries(
-              Object.entries(latest).map(([id, row]: [string, any]) => [
-                Number(id),
-                row?.reviewer === 'aegis' && row?.status === 'approved'
-              ])
-            )
-            setAegisMap(newAegisMap)
-          })
-          .catch(() => {
-            setAegisMap({})
-          })
-      } else {
-        setAegisMap({})
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'An error occurred')
-    } finally {
-      setLoading(false)
-    }
-  }, [projectFilter, storeSetTasks])
+    setError(null)
+    await Promise.all([refreshTasks(), refreshAgents(), refreshProjects()])
+  }, [refreshTasks, refreshAgents, refreshProjects])
 
   useEffect(() => {
-    fetchData()
-  }, [fetchData])
+    if (taskError || agentError || projectError) setError('Failed to fetch data')
+    else setError(previous => previous === 'Failed to fetch data' ? null : previous)
+  }, [taskError, agentError, projectError])
+
+  const previousQuery = useRef<string | null>(null)
+  const staleSnapshot = useRef<typeof taskData>(undefined)
+  useEffect(() => {
+    // A peer may retain a pre-event snapshot while SSE updates only Zustand.
+    // Revalidate cached data on entry before replacing the current rows.
+    if (previousQuery.current !== queryKey) {
+      previousQuery.current = queryKey
+      const state = useMissionControl.getState()
+      if (taskData && state.connection.sseConnected && taskData.tasks !== state.tasks) {
+        staleSnapshot.current = taskData
+        void refreshTasks()
+      }
+    }
+    if (!taskData || staleSnapshot.current === taskData) {
+      setLoaded(null)
+      setAegisMap({})
+      return
+    }
+    const rows = taskData.tasks ?? []
+    storeSetTasks(rows)
+    setLoaded({ key: queryKey, data: taskData })
+    if (!rows.length) {
+      setAegisMap({})
+      return
+    }
+    let cancelled = false
+    const ids = rows.map(task => task.id).join(',')
+    apiFetch<{ latest?: Record<string, { reviewer?: string; status?: string }> }>(`/api/quality-review?taskIds=${ids}`)
+      .then(({ latest }) => {
+        if (!cancelled) setAegisMap(Object.fromEntries(Object.entries(latest ?? {}).map(([id, row]) => [
+          id, row.reviewer === 'aegis' && row.status === 'approved',
+        ])))
+      })
+      .catch(() => { if (!cancelled) setAegisMap({}) })
+    return () => { cancelled = true }
+  }, [queryKey, taskData, storeSetTasks, refreshTasks])
 
   // Fetch GNAP status
   useEffect(() => {
@@ -533,32 +568,68 @@ export function TaskBoardPanel() {
     setProjectFilter(newFilter)
   }, [activeProject])
 
+  const currentRows = !!taskData && loaded?.key === queryKey
+  const listedTask = currentRows ? storeTasks.find(task => task.id === selectedTaskIdFromUrl) : undefined
+  // The list is paginated. Only the authenticated item endpoint can distinguish
+  // a result outside this page from a different project or an unavailable task.
+  const lookup = currentRows && !listedTask && selectedTaskIdFromUrl && Number.isSafeInteger(selectedTaskIdFromUrl)
+    ? `${queryKey}/${selectedTaskIdFromUrl}` : null
+  const [detail, setDetail] = useState<{ key: string; row?: Task; error?: string } | null>(null)
   useEffect(() => {
-    if (!Number.isFinite(selectedTaskIdFromUrl)) {
-      if (selectedTask) setSelectedTask(null)
+    if (!lookup) {
+      setDetail(null)
       return
     }
+    let cancelled = false
+    apiFetch<{ task: Task }>(`/api/tasks/${selectedTaskIdFromUrl}`)
+      .then(({ task }) => {
+        if (cancelled) return
+        if (task?.id !== selectedTaskIdFromUrl) {
+          setDetail({ key: lookup, error: 'Task not found' })
+        } else if (projectFilter !== 'all' && String(task.project_id) !== projectFilter) {
+          setDetail({ key: lookup, error: `Task #${task.id} is outside the current filter. Try ${t('allProjects')}.` })
+        } else {
+          setDetail({ key: lookup, row: task })
+        }
+      })
+      .catch(err => {
+        if (!cancelled) setDetail({ key: lookup, error: err instanceof ApiError && err.status === 404 ? 'Task not found' : 'Unable to load task' })
+      })
+    return () => { cancelled = true }
+  }, [lookup, loaded, selectedTaskIdFromUrl, projectFilter, t])
+  const linkedTask = listedTask ?? (detail?.key === lookup ? detail.row : undefined)
+  const linkError = detail?.key === lookup ? detail.error : null
+  const linkedId = linkedTask?.id
 
-    const match = tasks.find((task) => task.id === selectedTaskIdFromUrl)
-    if (match) {
-      if (selectedTask?.id !== match.id) {
-        setSelectedTask(match)
-      }
-      return
+  useEffect(() => {
+    if (selectedTask !== (linkedTask ?? null)) setSelectedTask(linkedTask ?? null)
+  }, [linkedTask, selectedTask, setSelectedTask])
+
+  const createdId = created?.scope === scope ? created.id : undefined
+  useEffect(() => {
+    if (!createdId || !currentRows || showCreateModal) return
+    const card = boardRef.current?.querySelector<HTMLElement>(`[data-task-id="${createdId}"]`)
+    if (card) {
+      card.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+      card.focus()
+      setCreated(null)
     }
+  }, [createdId, currentRows, showCreateModal, storeTasks])
 
-    if (!loading) {
-      setError(`Task #${selectedTaskIdFromUrl} not found in current workspace`)
-      setSelectedTask(null)
+  // Give the modal focus trap a return target for links opened from search.
+  useLayoutEffect(() => {
+    if (linkedId && !editingTask) {
+      const board = boardRef.current
+      const card = board?.querySelector<HTMLElement>(`[data-task-id="${linkedId}"]`)
+      card?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+      const target = card ?? board
+      target?.focus()
     }
-  }, [loading, selectedTask, selectedTaskIdFromUrl, setSelectedTask, tasks])
-
-  // Poll as SSE fallback — pauses when SSE is delivering events
-  useSmartPoll(fetchData, 30000, { pauseWhenSseConnected: true })
+  }, [linkedId, editingTask])
 
   // Group tasks by status, overriding for awaiting_owner detection
   const tasksByStatus = statusColumns.reduce((acc, column) => {
-    acc[column.key] = tasks.filter(task => {
+    acc[column.key] = (currentRows ? tasks : []).filter(task => {
       const effectiveStatus = detectAwaitingOwner(task) ? 'awaiting_owner' : task.status
       return effectiveStatus === column.key
     })
@@ -638,6 +709,7 @@ export function TaskBoardPanel() {
         const data = await response.json().catch(() => ({}))
         throw new Error(data.error || 'Failed to update task status')
       }
+      await refreshTasks()
     } catch (err) {
       // Revert optimistic update via Zustand store
       updateTask(draggedTask.id, { status: previousStatus })
@@ -718,19 +790,19 @@ export function TaskBoardPanel() {
   const getTagColor = (tag: string) => {
     const lowerTag = tag.toLowerCase()
     if (lowerTag.includes('urgent') || lowerTag.includes('critical')) {
-      return 'bg-red-500/20 text-red-400 border-red-500/30'
+      return 'bg-red-500/20 text-foreground border-red-500/30'
     }
     if (lowerTag.includes('bug') || lowerTag.includes('fix')) {
-      return 'bg-orange-500/20 text-orange-400 border-orange-500/30'
+      return 'bg-orange-500/20 text-foreground border-orange-500/30'
     }
     if (lowerTag.includes('feature') || lowerTag.includes('enhancement')) {
-      return 'bg-green-500/20 text-green-400 border-green-500/30'
+      return 'bg-green-500/20 text-foreground border-green-500/30'
     }
     if (lowerTag.includes('research') || lowerTag.includes('analysis')) {
-      return 'bg-purple-500/20 text-purple-400 border-purple-500/30'
+      return 'bg-purple-500/20 text-foreground border-purple-500/30'
     }
     if (lowerTag.includes('deploy') || lowerTag.includes('release')) {
-      return 'bg-blue-500/20 text-blue-400 border-blue-500/30'
+      return 'bg-blue-500/20 text-foreground border-blue-500/30'
     }
     return 'bg-muted-foreground/10 text-muted-foreground border-muted-foreground/20'
   }
@@ -741,17 +813,21 @@ export function TaskBoardPanel() {
     return agent?.name || sessionKey || 'Unassigned'
   }
 
-  if (loading) {
+  // The shell column has min-height: 100%, not a definite height. A percentage
+  // flex basis would size the viewport from the lane's own virtual spacers.
+  const panelClass = 'h-full flex-[1_0_0px] min-h-0 min-w-0 flex flex-col overflow-y-auto'
+
+  if (!showCreateModal && !currentRows && !error && !taskError) {
     return (
-      <div className="h-full flex flex-col" role="status" aria-live="polite">
-        <div className="flex justify-between items-center p-4 border-b border-border shrink-0">
-          <div className="flex items-center gap-3">
+      <div className={panelClass} role="status" aria-live="polite">
+        <div className="flex flex-wrap justify-between items-center gap-2 p-3 sm:p-4 border-b border-border shrink-0">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-3">
             <div className="h-7 w-28 bg-surface-1 rounded-md animate-pulse" />
-            <div className="h-9 w-36 bg-surface-1 rounded-md animate-pulse" />
+            <div className="max-w-full h-9 w-36 bg-surface-1 rounded-md animate-pulse" />
           </div>
-          <div className="flex gap-2">
-            <div className="h-9 w-20 bg-surface-1 rounded-md animate-pulse" />
-            <div className="h-9 w-24 bg-surface-1 rounded-md animate-pulse" />
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+            <div className="max-w-full h-9 w-20 bg-surface-1 rounded-md animate-pulse" />
+            <div className="max-w-full h-9 w-24 bg-surface-1 rounded-md animate-pulse" />
           </div>
         </div>
         <div className="flex-1 flex gap-4 p-4 overflow-x-auto">
@@ -782,34 +858,26 @@ export function TaskBoardPanel() {
   }
 
   return (
-    <div className="h-full flex flex-col">
-      {/* Header */}
-      <div className="flex justify-between items-center p-4 border-b border-border shrink-0">
-        <div className="flex items-center gap-3">
-          <h2 className="text-xl font-bold text-foreground">{t('title')}</h2>
-          {gnapStatus?.enabled && (
-            <button
-              onClick={handleGnapSync}
-              disabled={gnapSyncing}
-              className="inline-flex items-center gap-1.5 px-2 py-0.5 text-xs font-medium rounded-full bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25 transition-colors disabled:opacity-50"
-              title={gnapStatus.lastSync ? `Last sync: ${gnapStatus.lastSync}` : 'Click to sync'}
-            >
-              GNAP
-              {gnapStatus.taskCount != null && (
-                <span className="text-emerald-400/70">{gnapStatus.taskCount}</span>
-              )}
-              {gnapSyncing && (
-                <svg className="w-3 h-3 animate-spin" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M8 1.5a6.5 6.5 0 1 1-4.5 2" />
-                </svg>
-              )}
-            </button>
-          )}
-          <div className="relative">
+    <div className={panelClass}>
+      {notice?.scope === scope && <p role="status" className="p-2 text-sm wrap-anywhere">{notice.text}</p>}
+      {/* Keep the destination and primary action in view even with enlarged text. */}
+      <div className="@container shrink-0 border-b border-border">
+        <div className="flex flex-wrap items-center gap-[8px] p-[8px] @4xl:p-3"
+          onKeyDown={event => {
+            const toggle = actionsToggle.current
+            if (actionsOpen && event.key === 'Escape' && !(event.target instanceof HTMLSelectElement)
+                && toggle && getComputedStyle(toggle).display !== 'none') {
+              setActionsOpen(false)
+              toggle.focus()
+            }
+          }}>
+          <h2 className="sr-only @lg:not-sr-only text-xl font-bold text-foreground wrap-anywhere">{t('title')}</h2>
+          <div className="relative min-w-0 max-w-full flex-[1_1_10rem] @4xl:max-w-xs">
             <select
+              aria-label={t('project')}
               value={projectFilter}
               onChange={(e) => setProjectFilter(e.target.value)}
-              className="h-9 px-3 pr-8 bg-surface-1 text-foreground border border-border rounded-md text-sm appearance-none cursor-pointer focus:outline-hidden focus:ring-2 focus:ring-primary/50"
+              className="block w-full min-h-[44px] truncate pl-2 pr-7 py-1 bg-surface-1 text-foreground border border-border rounded-md text-sm appearance-none cursor-pointer focus:outline-hidden focus:ring-2 focus:ring-primary/50"
             >
               <option value="all">{t('allProjects')}</option>
               {projects.map((project) => (
@@ -822,31 +890,61 @@ export function TaskBoardPanel() {
               <path d="M4 6l4 4 4-4" />
             </svg>
           </div>
-        </div>
-        <div className="flex gap-2">
-          <Button variant="outline" onClick={() => setShowProjectManager(true)}>
-            {t('projects')}
-          </Button>
-          {!isLocal && (
-            <Button variant="outline" onClick={() => setShowSpawnForm(!showSpawnForm)}>
-              {showSpawnForm ? t('close') : t('spawnSubAgent')}
-            </Button>
-          )}
-          <Button onClick={() => setShowCreateModal(true)}>
+          <Button className="h-auto min-h-[44px] flex-auto @4xl:flex-none px-2 py-1 max-w-full whitespace-normal wrap-anywhere" disabled={!currentRows} onClick={() => setCreateScope(scope)}>
             {t('newTask')}
           </Button>
-          <Button variant="ghost" size="icon-sm" onClick={fetchData} title={t('refresh')}>
+          <Button variant="ghost" size="icon" aria-label={t('refresh')} className="h-[44px] w-[44px]" onClick={fetchData} title={t('refresh')}>
             <svg className="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
               <path d="M1.5 8a6.5 6.5 0 0 1 11.25-4.5M14.5 8a6.5 6.5 0 0 1-11.25 4.5" />
               <path d="M13.5 2v3h-3M2.5 14v-3h3" />
             </svg>
           </Button>
+          <Button ref={actionsToggle} variant="outline" size="icon"
+            className="h-auto min-h-[44px] w-[44px] self-stretch @4xl:hidden"
+            aria-label={`${t('title')} · ${nav('more')}`} aria-expanded={actionsOpen} aria-controls="task-board-actions"
+            onClick={() => setActionsOpen(open => !open)}>
+            <span aria-hidden="true">•••</span>
+          </Button>
+          <div id="task-board-actions" className={`${actionsOpen ? 'flex' : 'hidden'} basis-full min-w-0 flex-wrap items-center gap-2 @4xl:flex @4xl:basis-auto @4xl:ml-auto [&>button]:grow @4xl:[&>button]:grow-0`}>
+            {gnapStatus?.enabled && (
+              <button
+                onClick={handleGnapSync}
+                disabled={gnapSyncing}
+                className="inline-flex items-center gap-1.5 px-2 py-0.5 text-xs font-medium rounded-full bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25 transition-colors disabled:opacity-50"
+                title={gnapStatus.lastSync ? `Last sync: ${gnapStatus.lastSync}` : 'Click to sync'}
+              >
+                GNAP
+                {gnapStatus.taskCount != null && (
+                  <span className="text-emerald-400/70">{gnapStatus.taskCount}</span>
+                )}
+                {gnapSyncing && (
+                  <svg className="w-3 h-3 animate-spin" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M8 1.5a6.5 6.5 0 1 1-4.5 2" />
+                  </svg>
+                )}
+              </button>
+            )}
+            <Button className="h-auto min-h-[44px] max-w-full whitespace-normal wrap-anywhere" variant="outline" onClick={() => setShowProjectManager(true)}>
+              {t('projects')}
+            </Button>
+            {!isLocal && (
+              <Button className="h-auto min-h-[44px] max-w-full whitespace-normal wrap-anywhere" variant="outline" onClick={() => setShowSpawnForm(!showSpawnForm)}>
+                {showSpawnForm ? t('close') : t('spawnSubAgent')}
+              </Button>
+            )}
+            {Object.values(tasksByStatus).some(rows => rows.length > TASK_LANE_THRESHOLD) && (
+              <Button variant="outline" aria-pressed={renderAll} onClick={() => setRenderAll(value => !value)}
+                className="h-auto min-h-[44px] max-w-full whitespace-normal wrap-anywhere">
+                Show all loaded cards
+              </Button>
+            )}
+          </div>
         </div>
       </div>
 
       {/* Spawn Form (collapsible) */}
       {showSpawnForm && (
-        <div className="border-b border-border bg-surface-0 p-4">
+        <div className="shrink-0 border-b border-border bg-surface-0 p-4">
           <div className="grid md:grid-cols-2 gap-4 max-w-4xl">
             <div className="space-y-3">
               <textarea
@@ -856,19 +954,19 @@ export function TaskBoardPanel() {
                 className="w-full h-20 px-3 py-2 border border-border rounded-md bg-background text-foreground text-sm placeholder-muted-foreground resize-none focus:outline-hidden focus:ring-2 focus:ring-primary/50"
                 disabled={isSpawning}
               />
-              <div className="flex gap-2">
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                 <input
                   type="text"
                   value={spawnFormData.label}
                   onChange={(e) => setSpawnFormData(prev => ({ ...prev, label: e.target.value }))}
                   placeholder={t('spawnLabelPlaceholder')}
-                  className="flex-1 px-3 py-1.5 border border-border rounded-md bg-background text-foreground text-sm placeholder-muted-foreground focus:outline-hidden focus:ring-2 focus:ring-primary/50"
+                  className="min-w-0 flex-1 basis-36 px-3 py-1.5 border border-border rounded-md bg-background text-foreground text-sm placeholder-muted-foreground focus:outline-hidden focus:ring-2 focus:ring-primary/50"
                   disabled={isSpawning}
                 />
                 <select
                   value={spawnFormData.model}
                   onChange={(e) => setSpawnFormData(prev => ({ ...prev, model: e.target.value }))}
-                  className="px-3 py-1.5 border border-border rounded-md bg-background text-foreground text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/50"
+                  className="max-w-full px-3 py-1.5 border border-border rounded-md bg-background text-foreground text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/50"
                   disabled={isSpawning}
                 >
                   {availableModels.map((model) => (
@@ -922,13 +1020,13 @@ export function TaskBoardPanel() {
       )}
 
       {/* Error Display */}
-      {error && (
+      {(error || linkError) && (
         <div role="alert" className="bg-red-500/10 border border-red-500/20 text-red-400 p-3 m-4 rounded-lg text-sm flex items-center justify-between">
-          <span>{error}</span>
+          <span>{error || linkError}</span>
           <Button
             variant="ghost"
             size="icon-xs"
-            onClick={() => setError(null)}
+            onClick={() => error ? setError(null) : updateTaskUrl(null, 'replace')}
             className="text-red-400/60 hover:text-red-400 ml-2"
             aria-label={t('dismissError')}
           >
@@ -938,32 +1036,73 @@ export function TaskBoardPanel() {
       )}
 
       {/* Kanban Board */}
-      <div className="flex-1 min-h-0 flex gap-4 p-4 overflow-x-auto" role="region" aria-label={t('taskBoard')}>
-        {statusColumns.map(column => (
+      <div ref={boardRef} tabIndex={0} role="region" aria-label={t('taskBoard')}
+        aria-keyshortcuts="ArrowLeft ArrowRight"
+        className="@container flex-1 min-w-0 min-h-64 flex overflow-x-auto snap-x snap-proximity focus-visible:ring-inset focus-visible:ring-2 focus-visible:ring-ring"
+        onKeyDown={event => {
+          if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+          const lane = (event.target as HTMLElement).closest('[data-lane]')
+          const board = event.currentTarget
+          const width = board.firstElementChild?.getBoundingClientRect().width
+          const index = lane ? Number(lane.getAttribute('data-lane')) : width ? Math.round(board.scrollLeft / width) : 0
+          event.preventDefault()
+          revealLane(index + (event.key === 'ArrowRight' ? 1 : -1))
+        }}>
+        {statusColumns.map((column, index) => (
           <div
             key={column.key}
+            data-lane={index}
             role="region"
             aria-label={t('columnAriaLabel', { title: column.title, count: tasksByStatus[column.key]?.length || 0 })}
-            className="flex-1 min-w-80 min-h-0 bg-surface-0 border border-border/60 rounded-xl flex flex-col transition-colors duration-200 [&.drag-over]:border-primary/40 [&.drag-over]:bg-primary/2"
+            className="flex-1 min-w-full snap-start @xl:min-w-72 @xl:border-r border-border/60 min-h-0 flex flex-col transition-colors [&.drag-over]:bg-primary/10 [&.drag-over]:ring-1 [&.drag-over]:ring-inset [&.drag-over]:ring-primary"
             onDragEnter={(e) => handleDragEnter(e, column.key)}
             onDragLeave={handleDragLeave}
             onDragOver={handleDragOver}
             onDrop={(e) => handleDrop(e, column.key)}
           >
             {/* Column Header */}
-            <div className={`${column.color} px-4 py-3 rounded-t-xl flex justify-between items-center border-b border-border/30`}>
-              <h3 className="font-semibold text-sm tracking-wide">{column.title}</h3>
-              <span className="text-xs font-mono bg-white/10 px-2 py-0.5 rounded-md min-w-7 text-center">
+            <div className="flex items-center gap-[8px] min-h-[56px] px-[12px] py-[6px]">
+              <h3 tabIndex={-1} className="flex-1 text-[0.9375rem] font-semibold leading-tight text-foreground focus-visible:outline-offset-2">{column.title}</h3>
+              <span className="text-sm tabular-nums text-muted-foreground">
                 {tasksByStatus[column.key]?.length || 0}
               </span>
+              {[-1, 1].map(step => {
+                const destination = statusColumns[index + step]
+                return destination && (
+                  <button type="button" key={step}
+                    aria-label={`${step < 0 ? 'Previous' : 'Next'} lane: ${destination.title}`}
+                    className="@xl:hidden size-[44px] shrink-0 rounded-md text-foreground hover:bg-secondary"
+                    onClick={() => revealLane(index + step)}>
+                    <svg aria-hidden="true" className="mx-auto size-[20px]" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2">
+                      <path d={step < 0 ? 'M13 4l-6 6 6 6' : 'M7 4l6 6-6 6'} />
+                    </svg>
+                  </button>
+                )
+              })}
             </div>
 
             {/* Column Body */}
-            <div className="flex-1 p-2.5 space-y-2.5 min-h-32 h-full overflow-y-auto">
-              {tasksByStatus[column.key]?.map(task => (
+            <TaskLane
+              tasks={tasksByStatus[column.key] ?? []}
+              revealId={linkedId ?? createdId}
+              renderAll={renderAll}
+              empty={
+                <div className="flex flex-col items-center justify-center py-10 text-muted-foreground">
+                  <svg className="w-8 h-8 mb-2" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+                    <rect x="3" y="3" width="18" height="18" rx="2" />
+                    <path d="M9 12h6M12 9v6" strokeLinecap="round" />
+                  </svg>
+                  <span className="text-xs">{t('dropTasksHere')}</span>
+                </div>
+              }
+            >
+              {task => (
                 <div
                   key={task.id}
                   draggable
+                  data-task-id={task.id}
+                  aria-describedby={task.status === 'awaiting_owner' && task.error_message ? `task-hold-${task.id}` : undefined}
                   role="button"
                   tabIndex={0}
                   aria-label={`${task.title}, ${task.priority} priority, ${task.status}`}
@@ -973,173 +1112,143 @@ export function TaskBoardPanel() {
                     updateTaskUrl(task.id)
                   }}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
+                    if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
                       e.preventDefault()
                       setSelectedTask(task)
                       updateTaskUrl(task.id)
                     }
                   }}
-                  className={`group bg-card rounded-lg p-3 cursor-pointer border border-border/40 shadow-xs hover:shadow-md hover:shadow-black/10 hover:border-border/70 transition-all duration-200 ease-out border-l-4 ${priorityColors[task.priority]} ${
+                  className={`group rounded-lg bg-card p-[14px] cursor-pointer wrap-anywhere hover:bg-surface-1 transition-colors ${
                     draggedTask?.id === task.id ? 'opacity-40 scale-[0.97] rotate-1' : ''
                   } focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background`}
                 >
-                  {/* Drag handle + Title row */}
-                  <div className="flex items-start gap-2 mb-2">
-                    {/* Grip handle — visible on hover */}
-                    <svg className="w-3.5 h-3.5 mt-0.5 text-muted-foreground/0 group-hover:text-muted-foreground/40 transition-colors shrink-0 cursor-grab" viewBox="0 0 16 16" fill="currentColor">
-                      <circle cx="5" cy="3" r="1.5" /><circle cx="11" cy="3" r="1.5" />
-                      <circle cx="5" cy="8" r="1.5" /><circle cx="11" cy="8" r="1.5" />
-                      <circle cx="5" cy="13" r="1.5" /><circle cx="11" cy="13" r="1.5" />
-                    </svg>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex justify-between items-start gap-2">
-                        <h4 className="text-foreground font-medium text-sm leading-tight line-clamp-2">
-                          {task.title}
-                        </h4>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {task.metadata?.recurrence?.enabled && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-400 font-mono" title={task.metadata.recurrence.natural_text || task.metadata.recurrence.cron_expr}>
-                              {t('recurring')}
-                            </span>
-                          )}
-                          {task.metadata?.recurrence?.parent_task_id && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/10 text-cyan-400/70 font-mono" title={t('spawnedFromTask', { id: task.metadata.recurrence.parent_task_id })}>
-                              {t('spawned')}
-                            </span>
-                          )}
-                          {task.ticket_ref && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-primary/15 text-primary font-mono">
-                              {task.ticket_ref}
-                            </span>
-                          )}
-                          {task.github_issue_number && task.github_repo && (
-                            <a
-                              href={`https://github.com/${task.github_repo}/issues/${task.github_issue_number}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-[10px] px-1.5 py-0.5 rounded bg-[#24292e]/30 text-gray-300 hover:text-white font-mono flex items-center gap-1 transition-colors"
-                              onClick={(e) => e.stopPropagation()}
-                              title={`GitHub issue #${task.github_issue_number}`}
-                            >
-                              <svg className="w-3 h-3" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
-                              #{task.github_issue_number}
-                            </a>
-                          )}
-                          {task.github_pr_number && task.github_repo && (
-                            <a
-                              href={`https://github.com/${task.github_repo}/pull/${task.github_pr_number}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className={`text-[10px] px-1.5 py-0.5 rounded font-mono flex items-center gap-1 transition-colors ${
-                                task.github_pr_state === 'merged' ? 'bg-purple-500/20 text-purple-400' :
-                                task.github_pr_state === 'closed' ? 'bg-red-500/20 text-red-400' :
-                                'bg-green-500/20 text-green-400'
-                              }`}
-                              onClick={(e) => e.stopPropagation()}
-                              title={`PR #${task.github_pr_number} (${task.github_pr_state || 'open'})`}
-                            >
-                              <svg className="w-3 h-3" viewBox="0 0 16 16" fill="currentColor"><path d="M7.177 3.073L9.573.677A.25.25 0 0110 .854v4.792a.25.25 0 01-.427.177L7.177 3.427a.25.25 0 010-.354zM3.75 2.5a.75.75 0 100 1.5.75.75 0 000-1.5zm-2.25.75a2.25 2.25 0 113 2.122v5.256a2.251 2.251 0 11-1.5 0V5.372A2.25 2.25 0 011.5 3.25zM11 2.5h-1V4h1a1 1 0 011 1v5.628a2.251 2.251 0 101.5 0V5A2.5 2.5 0 0011 2.5zm1 10.25a.75.75 0 111.5 0 .75.75 0 01-1.5 0zM3.75 12a.75.75 0 100 1.5.75.75 0 000-1.5z"/></svg>
-                              PR #{task.github_pr_number}
-                            </a>
-                          )}
-                          {task.aegisApproved && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/20">
-                              Aegis
-                            </span>
-                          )}
-                          {detectAwaitingOwner(task) && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-orange-500/20 text-orange-400 border border-orange-500/30 font-mono">
-                              {t('colAwaitingOwner')}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  {task.description && (
-                    <div className="mb-2 ml-5.5 line-clamp-2 overflow-hidden text-xs text-muted-foreground">
-                      <MarkdownRenderer content={task.description} preview />
-                    </div>
-                  )}
-
-                  {/* Footer: assignee, priority, timestamp */}
-                  <div className="flex items-center justify-between gap-2 ml-5.5 mt-auto pt-2 border-t border-border/20">
-                    <span className="flex items-center gap-1.5 min-w-0 text-xs text-muted-foreground">
+                  <h4 className="text-foreground font-semibold text-sm leading-snug line-clamp-2">
+                    {task.title}
+                  </h4>
+                  <div className="mt-[8px]">
+                    <span className="flex items-center gap-1.5 min-w-0 max-w-full text-xs text-muted-foreground">
                       {task.assigned_to ? (
                         <>
                           <AgentAvatar name={getAgentName(task.assigned_to)} size="xs" />
-                          <span className="truncate max-w-32">{getAgentName(task.assigned_to)}</span>
+                          <span className="text-foreground font-medium">{getAgentName(task.assigned_to)}</span>
                         </>
                       ) : (
-                        <span className="text-muted-foreground/50 italic">{t('unassigned')}</span>
+                        <span className="text-muted-foreground">{t('unassigned')}</span>
                       )}
                     </span>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {task.comment_count != null && task.comment_count > 0 && (
-                        <span className="inline-flex items-center gap-0.5 text-[10px] text-muted-foreground/70" title={`${task.comment_count} comment${task.comment_count !== 1 ? 's' : ''}`}>
-                          <svg className="w-3 h-3" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M2 3h12a1 1 0 011 1v7a1 1 0 01-1 1H5l-3 3V4a1 1 0 011-1z" />
-                          </svg>
-                          {task.comment_count}
-                        </span>
-                      )}
-                      {task.status !== 'done' && (
-                        <DunkItButton taskId={task.id} onDunked={() => fetchData()} />
-                      )}
-                      <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${
-                        task.priority === 'critical' ? 'bg-red-500/20 text-red-400' :
-                        task.priority === 'high' ? 'bg-orange-500/20 text-orange-400' :
-                        task.priority === 'medium' ? 'bg-yellow-500/20 text-yellow-400' :
-                        'bg-green-500/20 text-green-400'
-                      }`}>
-                        {t(`priority_${task.priority}` as any)}
-                      </span>
-                      <span className="text-[10px] text-muted-foreground/60">{formatTaskTimestamp(task.created_at)}</span>
+                  </div>
+                  {task.status === 'awaiting_owner' && task.error_message && (
+                    <p id={`task-hold-${task.id}`} className="mt-2 text-xs text-foreground whitespace-pre-wrap">{task.error_message}</p>
+                  )}
+                  {task.status === 'failed' && task.error_message && (
+                    <p className="mt-2 text-xs text-foreground line-clamp-3">{task.error_message}</p>
+                  )}
+                  {task.description && (
+                    <div className="mt-2 line-clamp-2 overflow-hidden text-xs text-muted-foreground">
+                      <MarkdownRenderer content={task.description} preview />
                     </div>
+                  )}
+                  <div className="mt-[12px] flex flex-wrap items-center gap-x-[10px] gap-y-[6px] text-[0.75rem] text-muted-foreground">
+                    <span className="inline-flex items-center gap-[5px]">
+                      <span aria-hidden="true" className={`size-[7px] rounded-full ${priorityColors[task.priority]}`} />
+                      {t(`priority_${task.priority}` as any)}
+                    </span>
+                    <span>{formatTaskTimestamp(task.created_at)}</span>
+                    {task.comment_count != null && task.comment_count > 0 && (
+                      <span className="inline-flex items-center gap-0.5 text-[0.6875rem] text-muted-foreground" title={`${task.comment_count} comment${task.comment_count !== 1 ? 's' : ''}`}>
+                        <svg className="w-3 h-3" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M2 3h12a1 1 0 011 1v7a1 1 0 01-1 1H5l-3 3V4a1 1 0 011-1z" />
+                        </svg>
+                        {task.comment_count}
+                      </span>
+                    )}
+                    {task.status !== 'done' && (
+                      <DunkItButton taskId={task.id} onDunked={() => fetchData()} />
+                    )}
+                  </div>
+                  <div className="mt-[6px] flex flex-wrap items-center gap-2 empty:hidden">
+                    {task.metadata?.recurrence?.enabled && (
+                      <span className="text-xs text-muted-foreground" title={task.metadata.recurrence.natural_text || task.metadata.recurrence.cron_expr}>
+                        {t('recurring')}
+                      </span>
+                    )}
+                    {task.metadata?.recurrence?.parent_task_id && (
+                      <span className="text-xs text-muted-foreground" title={t('spawnedFromTask', { id: task.metadata.recurrence.parent_task_id })}>
+                        {t('spawned')}
+                      </span>
+                    )}
+                    {task.ticket_ref && (
+                      <span className="text-xs text-muted-foreground">
+                        {task.ticket_ref}
+                      </span>
+                    )}
+                    {task.github_issue_number && task.github_repo && (
+                      <a
+                        href={`https://github.com/${task.github_repo}/issues/${task.github_issue_number}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-h-[24px] items-center gap-1 text-xs text-muted-foreground hover:underline"
+                        onClick={(e) => e.stopPropagation()}
+                        title={`GitHub issue #${task.github_issue_number}`}
+                      >
+                        <svg className="w-3 h-3" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+                        #{task.github_issue_number}
+                      </a>
+                    )}
+                    {task.github_pr_number && task.github_repo && (
+                      <a
+                        href={`https://github.com/${task.github_repo}/pull/${task.github_pr_number}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={`min-h-[24px] rounded px-1 text-[0.6875rem] font-mono flex items-center gap-1 transition-colors ${
+                          task.github_pr_state === 'merged' ? 'bg-purple-500/20 text-foreground' :
+                          task.github_pr_state === 'closed' ? 'bg-red-500/20 text-foreground' :
+                          'bg-green-500/20 text-foreground'
+                        }`}
+                        onClick={(e) => e.stopPropagation()}
+                        title={`PR #${task.github_pr_number} (${task.github_pr_state || 'open'})`}
+                      >
+                        <svg className="w-3 h-3" viewBox="0 0 16 16" fill="currentColor"><path d="M7.177 3.073L9.573.677A.25.25 0 0110 .854v4.792a.25.25 0 01-.427.177L7.177 3.427a.25.25 0 010-.354zM3.75 2.5a.75.75 0 100 1.5.75.75 0 000-1.5zm-2.25.75a2.25 2.25 0 113 2.122v5.256a2.251 2.251 0 11-1.5 0V5.372A2.25 2.25 0 011.5 3.25zM11 2.5h-1V4h1a1 1 0 011 1v5.628a2.251 2.251 0 101.5 0V5A2.5 2.5 0 0011 2.5zm1 10.25a.75.75 0 111.5 0 .75.75 0 01-1.5 0zM3.75 12a.75.75 0 100 1.5.75.75 0 000-1.5z"/></svg>
+                        PR #{task.github_pr_number}
+                      </a>
+                    )}
+                    {task.aegisApproved && (
+                      <span className="text-xs text-muted-foreground">
+                        Aegis
+                      </span>
+                    )}
                   </div>
 
                   {/* Tags row */}
                   {task.tags && task.tags.length > 0 && (
-                    <div className="flex flex-wrap gap-1 mt-2 ml-5.5">
+                    <div className="flex flex-wrap gap-1 mt-2">
                       {task.tags.slice(0, 3).map((tag, index) => (
                         <span
                           key={index}
-                          className={`text-[10px] px-1.5 py-0.5 rounded-full border font-medium ${getTagColor(tag)}`}
+                          className={`text-[0.6875rem] px-1.5 py-0.5 rounded-full border font-medium ${getTagColor(tag)}`}
                         >
                           {tag}
                         </span>
                       ))}
                       {task.tags.length > 3 && (
-                        <span className="text-muted-foreground/60 text-[10px]">+{task.tags.length - 3}</span>
+                        <span className="text-muted-foreground text-[0.6875rem]">+{task.tags.length - 3}</span>
                       )}
                     </div>
                   )}
 
                   {/* Due date — prominent when overdue */}
                   {task.due_date && (
-                    <div className="mt-1.5 ml-5.5 text-[10px]">
+                    <div className="mt-1.5 text-[0.6875rem]">
                       <span className={`inline-flex items-center gap-1 ${
-                        task.due_date * 1000 < Date.now() ? 'text-red-400 font-medium' : 'text-muted-foreground/60'
+                        task.due_date * 1000 < Date.now() ? 'text-foreground font-medium' : 'text-muted-foreground'
                       }`}>
                         {task.due_date * 1000 < Date.now() ? '! ' : ''}{t('due')} {formatTaskTimestamp(task.due_date)}
                       </span>
                     </div>
                   )}
                 </div>
-              ))}
-
-              {/* Empty State */}
-              {tasksByStatus[column.key]?.length === 0 && (
-                <div className="flex flex-col items-center justify-center py-10 text-muted-foreground/30">
-                  <svg className="w-8 h-8 mb-2" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
-                    <rect x="3" y="3" width="18" height="18" rx="2" />
-                    <path d="M9 12h6M12 9v6" strokeLinecap="round" />
-                  </svg>
-                  <span className="text-xs">{t('dropTasksHere')}</span>
-                </div>
               )}
-            </div>
+            </TaskLane>
           </div>
         ))}
       </div>
@@ -1151,9 +1260,11 @@ export function TaskBoardPanel() {
       <HermesCronSection />
 
       {/* Task Detail Modal */}
-      {selectedTask && !editingTask && (
+      {linkedTask && !editingTask && (
         <TaskDetailModal
-          task={selectedTask}
+          key={`${scope}/${linkedTask.id}`}
+          task={linkedTask}
+          onReceipt={text => setNotice({ scope, text })}
           agents={agents}
           projects={projects}
           onClose={() => {
@@ -1175,8 +1286,22 @@ export function TaskBoardPanel() {
         <CreateTaskModal
           agents={agents}
           projects={projects}
-          onClose={() => setShowCreateModal(false)}
-          onCreated={fetchData}
+          projectFilter={projectFilter}
+          ready={currentRows}
+          onClose={() => setCreateScope(null)}
+          onCheck={() => { setCreateScope(null); void fetchData() }}
+          onCreated={(id, project, originalFilter) => {
+            if (originalFilter !== projectFilter) {
+              setNotice({ scope, text: `Created task #${id} in ${projects.find(p => String(p.id) === project)?.name ?? project}. Your filter changed.` })
+              setCreateScope(null)
+              void fetchData()
+              return
+            }
+            setCreated({ scope, id })
+            setCreateScope(null)
+            if (projectFilter !== 'all' && projectFilter !== project) setProjectFilter(project)
+            else void fetchData()
+          }}
         />
       )}
 
@@ -1202,15 +1327,56 @@ export function TaskBoardPanel() {
 }
 
 // Task Detail Modal Component (placeholder - would be implemented separately)
-function TaskDetailModal({
+function decisionId() {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+  // getRandomValues is also available on local HTTP deployments.
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 15) | 64
+  bytes[8] = (bytes[8] & 63) | 128
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
+}
+
+function uncertainDecision(error: unknown) {
+  return error instanceof ApiError && ['NETWORK_ERROR', 'SERVER_ERROR', 'PARSE_ERROR'].includes(error.code)
+}
+
+// A lost response can follow a committed write. Reuse the same decision ID
+// exactly once so the server returns the original receipt if it already ran.
+async function submitTaskDecision(task: Task, path: string, method: 'PUT' | 'POST', fields: Record<string, unknown>, active: { current: boolean }) {
+  const body = JSON.stringify({
+    ...fields,
+    decision: {
+      id: decisionId(), revision: task.metadata?.decision_revision ?? null,
+      status: task.status, updated_at: task.updated_at,
+      assigned_to: task.assigned_to ?? null, claim: task.metadata?.dispatch_claim ?? null,
+    },
+  })
+  const send = () => apiFetch<{ receipt: { actor: string; decided_at: number } }>(path, { method, body })
+  let result
+  try {
+    result = await send()
+  } catch (error) {
+    if (!active.current || !uncertainDecision(error)) throw error
+    result = await send()
+  }
+  if (!result?.receipt?.actor || !Number.isFinite(result.receipt.decided_at)) {
+    throw new ApiError('PARSE_ERROR', 200, 'Missing decision receipt')
+  }
+  return `${result.receipt.actor} · ${new Date(result.receipt.decided_at * 1000).toISOString()}`
+}
+
+export function TaskDetailModal({
   task,
   agents,
   projects,
   onClose,
   onUpdate,
   onEdit,
-  onDelete
+  onDelete,
+  onReceipt,
 }: {
+  onReceipt?: (text: string) => void
   task: Task
   agents: Agent[]
   projects: Project[]
@@ -1235,17 +1401,30 @@ function TaskDetailModal({
   const [reviews, setReviews] = useState<any[]>([])
   const [reviewStatus, setReviewStatus] = useState<'approved' | 'rejected'>('approved')
   const [reviewNotes, setReviewNotes] = useState('')
+  const decisionActive = useRef(false)
+  useLayoutEffect(() => {
+    decisionActive.current = true
+    return () => { decisionActive.current = false }
+  }, [])
+  const [needsCheck, setNeedsCheck] = useState(false)
+  const [receipt, setReceipt] = useState('')
+  const [reviewing, setReviewing] = useState(false)
+  const [retrying, setRetrying] = useState(false)
+  const [retryError, setRetryError] = useState<string | null>(null)
   const [reviewError, setReviewError] = useState<string | null>(null)
   const mentionTargets = useMentionTargets()
   const [activeTab, setActiveTab] = useState<'details' | 'comments' | 'quality' | 'session'>('details')
   const [reviewer, setReviewer] = useState('aegis')
 
+  const scope = useTaskScope()
+  const reviewRequest = useRef(0)
   const fetchReviews = useCallback(async () => {
+    const request = ++reviewRequest.current
     try {
       const data = await apiFetch<{ reviews?: any[] }>(`/api/quality-review?taskId=${task.id}`)
-      setReviews(data.reviews || [])
+      if (request === reviewRequest.current) setReviews(data.reviews || [])
     } catch (error) {
-      setReviewError('Failed to load quality reviews')
+      if (request === reviewRequest.current) setReviewError('Failed to load quality reviews')
     }
   }, [task.id])
 
@@ -1253,30 +1432,33 @@ function TaskDetailModal({
   // poll doesn't flip loadingComments (which would unmount the comment list and
   // reset the user's scroll position every 15s — issue #660).
   const commentsLoadedRef = useRef(false)
+  const commentRequest = useRef(0)
   const fetchComments = useCallback(async () => {
+    const request = ++commentRequest.current
     try {
       if (!commentsLoadedRef.current) setLoadingComments(true)
       const data = await apiFetch<{ comments?: Comment[] }>(`/api/tasks/${task.id}/comments`)
+      if (request !== commentRequest.current) return
       setComments(data.comments || [])
       commentsLoadedRef.current = true
     } catch (error) {
-      setCommentError('Failed to load comments')
+      if (request === commentRequest.current) setCommentError('Failed to load comments')
     } finally {
-      setLoadingComments(false)
+      if (request === commentRequest.current) setLoadingComments(false)
     }
   }, [task.id])
 
   // Reset the first-load guard when switching to a different task.
   useEffect(() => {
     commentsLoadedRef.current = false
-  }, [task.id])
+    setComments([])
+    setReviews([])
+  }, [task.id, scope])
 
-  useEffect(() => {
-    fetchComments()
-  }, [fetchComments])
+  useRefreshOnChange(fetchComments, scope)
   useEffect(() => {
     fetchReviews()
-  }, [fetchReviews])
+  }, [fetchReviews, scope])
 
   useSmartPoll(fetchComments, 15000)
 
@@ -1336,26 +1518,24 @@ function TaskDetailModal({
 
   const handleSubmitReview = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (reviewing || needsCheck || retrying || task.status === 'awaiting_owner') return
+    setReviewing(true)
     try {
       setReviewError(null)
-      // raw:true preserves the unconditional body parse + !response.ok gate.
-      const response = await apiFetch<Response>('/api/quality-review', {
-        method: 'POST',
-        raw: true,
-        body: JSON.stringify({
-          taskId: task.id,
-          reviewer,
-          status: reviewStatus,
-          notes: reviewNotes
-        })
-      })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.error || 'Failed to submit review')
+      setReceipt('')
+      const recorded = await submitTaskDecision(task, '/api/quality-review', 'POST', {
+        taskId: task.id, reviewer, status: reviewStatus, notes: reviewNotes,
+      }, decisionActive)
+      if (!decisionActive.current) return
+      setReceipt(`Review ${reviewStatus} by ${recorded}`)
       setReviewNotes('')
       await fetchReviews()
-      onUpdate()
+      if (decisionActive.current) onUpdate()
     } catch (error) {
-      setReviewError('Failed to submit review')
+      if (uncertainDecision(error)) setNeedsCheck(true)
+      else setReviewError(error instanceof Error ? error.message : 'Failed to submit review')
+    } finally {
+      setReviewing(false)
     }
   }
 
@@ -1513,6 +1693,18 @@ function TaskDetailModal({
           )}
         </div>
 
+        {needsCheck && (
+          <div className="mx-3 p-2 text-sm">
+            <p role="alert">Could not confirm the decision. Check the latest task before acting again.</p>
+            <Button type="button" onClick={() => { onUpdate(); onClose() }}>Check task status</Button>
+          </div>
+        )}
+        {task.status === 'awaiting_owner' && (
+          <p className="mx-6 mb-2 p-3 rounded-lg bg-orange-500/10 text-sm text-foreground whitespace-pre-wrap wrap-anywhere">
+            <span>{task.error_message}</span> An operator must release this hold before work resumes.
+          </p>
+        )}
+
         {/* Failed task: error message + retry button */}
         {task.status === 'failed' && (
           <div className="mx-6 mb-2 p-3 rounded-lg border border-red-500/20 bg-red-500/5 space-y-2">
@@ -1522,18 +1714,25 @@ function TaskDetailModal({
             {task.dispatch_attempts != null && task.dispatch_attempts > 0 && (
               <p className="text-2xs text-muted-foreground">Dispatch attempts: {task.dispatch_attempts}</p>
             )}
+            <p className="text-sm wrap-anywhere">{task.assigned_to?.trim() ? `Retry destination: ${task.assigned_to}` : 'Assign this task before retrying.'}</p>
+            {retryError && <p role="alert" className="text-xs text-red-400">{retryError}</p>}
             <button
+              disabled={retrying || reviewing || needsCheck || !task.assigned_to?.trim()}
               onClick={async () => {
+                setRetrying(true)
+                setRetryError(null)
                 try {
-                  // raw:true preserves the `if (res.ok) onClose()` gate so a 400/422
-                  // does not incorrectly close the modal.
-                  const res = await apiFetch<Response>(`/api/tasks/${task.id}`, {
-                    method: 'PUT',
-                    raw: true,
-                    body: JSON.stringify({ status: 'assigned', dispatch_attempts: 0, error_message: null }),
-                  })
-                  if (res.ok) onClose()
-                } catch { /* ignore */ }
+                  const recorded = await submitTaskDecision(task, `/api/tasks/${task.id}`, 'PUT', { retry: true }, decisionActive)
+                  if (!decisionActive.current) return
+                  onReceipt?.(`Retry for task #${task.id} confirmed by ${recorded}`)
+                  onUpdate()
+                  onClose()
+                } catch (error) {
+                  if (uncertainDecision(error)) setNeedsCheck(true)
+                  else setRetryError(error instanceof Error ? error.message : 'Failed to retry task')
+                } finally {
+                  setRetrying(false)
+                }
               }}
               className="text-xs px-3 py-1.5 rounded bg-blue-500/20 text-blue-400 hover:bg-blue-500/30 border border-blue-500/30 transition-colors"
             >
@@ -1544,7 +1743,7 @@ function TaskDetailModal({
 
         {/* Content */}
         <div className="px-6 py-4">
-          <div className="flex gap-1.5 mb-4" role="tablist" aria-label={t('taskDetailTabs')}>
+          <div className="flex flex-wrap gap-1.5 mb-4" role="tablist" aria-label={t('taskDetailTabs')}>
             {(['details', 'comments', 'quality'] as const).map(tab => (
               <button
                 key={tab}
@@ -1790,8 +1989,9 @@ function TaskDetailModal({
           {activeTab === 'quality' && (
             <div id="tabpanel-quality" role="tabpanel" aria-label={t('tabQualityReview')} className="mt-6">
               <h5 className="text-sm font-medium text-foreground mb-2">{t('aegisQualityReview')}</h5>
+              {receipt && <p role="status" className="text-sm wrap-anywhere">{receipt}</p>}
               {reviewError && (
-                <div className="text-xs text-red-400 mb-2">{reviewError}</div>
+                <div role="alert" className="text-xs text-red-400 mb-2">{reviewError}</div>
               )}
               {reviews.length > 0 ? (
                 <div className="space-y-2 mb-3">
@@ -1809,7 +2009,7 @@ function TaskDetailModal({
                 <div className="text-xs text-muted-foreground mb-3">{t('noReviews')}</div>
               )}
               <form onSubmit={handleSubmitReview} className="space-y-2">
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2 [&>*]:min-w-0 [&>*]:max-w-full">
                   <input
                     type="text"
                     value={reviewer}
@@ -1832,7 +2032,7 @@ function TaskDetailModal({
                     className="flex-1 bg-surface-1 text-foreground border border-border rounded-md px-2 py-1 text-xs"
                     placeholder={t('reviewNotesPlaceholder')}
                   />
-                  <Button type="submit" variant="success" size="xs">
+                  <Button type="submit" variant="success" size="xs" disabled={reviewing || retrying || needsCheck || task.status === 'awaiting_owner'}>
                     {t('submit')}
                   </Button>
                 </div>
@@ -1975,7 +2175,7 @@ function ClaudeCodeTasksSection() {
     'text-muted-foreground'
 
   return (
-    <div className="mt-4 border border-border rounded-lg overflow-hidden">
+    <div className="mt-4 shrink-0 border border-border rounded-lg overflow-hidden">
       <button
         onClick={() => setExpanded(prev => !prev)}
         className="w-full flex items-center justify-between px-4 py-3 bg-card hover:bg-secondary/50 transition-colors text-left"
@@ -2046,7 +2246,7 @@ function HermesCronSection() {
   }, [expanded, loaded])
 
   return (
-    <div className="mt-4 border border-border rounded-lg overflow-hidden">
+    <div className="mt-4 shrink-0 border border-border rounded-lg overflow-hidden">
       <button
         onClick={() => setExpanded(prev => !prev)}
         className="w-full flex items-center justify-between px-4 py-3 bg-card hover:bg-secondary/50 transition-colors text-left"
@@ -2092,25 +2292,49 @@ function HermesCronSection() {
 
 // Create Task Modal Component (placeholder)
 function CreateTaskModal({
-  agents, 
-  projects,
-  onClose, 
-  onCreated 
-}: { 
+  agents, projects, projectFilter, ready, onClose, onCreated, onCheck,
+}: {
   agents: Agent[]
   projects: Project[]
+  projectFilter: string
+  ready: boolean
   onClose: () => void
-  onCreated: () => void
+  onCreated: (id: number, project: string, originalFilter: string) => void
+  onCheck: () => void
 }) {
+  const active = projects.filter(project => project.status !== 'archived')
+  const [pending, setPending] = useState(false)
+  const [uncertain, setUncertain] = useState(false)
+  const [failure, setFailure] = useState('')
+  const locked = useRef(false)
+  const errorRef = useRef<HTMLParagraphElement>(null)
+  const latestCreated = useRef(onCreated)
+  useLayoutEffect(() => { latestCreated.current = onCreated }, [onCreated])
+  const mounted = useRef(false)
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+  const [confirmedFilter, setConfirmedFilter] = useState(projectFilter)
+  useEffect(() => {
+    if (confirmedFilter !== projectFilter) setConfirmedFilter('')
+  }, [confirmedFilter, projectFilter])
   const [formData, setFormData] = useState({
     title: '',
     description: '',
     priority: 'medium' as Task['priority'],
-    project_id: projects[0]?.id ? String(projects[0].id) : '',
+    project_id: projectFilter === 'all' ? String(active[0]?.id ?? '') : projectFilter,
     assigned_to: '',
     tags: '',
     target_session: '',
   })
+  const validProject = confirmedFilter === projectFilter && active.some(p => String(p.id) === formData.project_id)
+  const message = failure || (ready && !validProject
+    ? active.length ? 'Choose an active project to confirm the destination.' : 'No active projects. Cancel and open Projects to add one.'
+    : '')
+  useEffect(() => {
+    if (message || pending) errorRef.current?.focus()
+  }, [message, pending])
   const t = useTranslations('taskBoard')
   const agentSessions = useAgentSessions(formData.assigned_to || undefined)
   const [isRecurring, setIsRecurring] = useState(false)
@@ -2142,7 +2366,7 @@ function CreateTaskModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
 
-    if (!formData.title.trim()) return
+    if (locked.current || !ready || !validProject || !formData.title.trim()) return
     if (isRecurring && !parsedSchedule) return
 
     const metadata: Record<string, unknown> = {}
@@ -2160,6 +2384,9 @@ function CreateTaskModal({
       metadata.target_session = formData.target_session
     }
 
+    locked.current = true
+    setPending(true)
+    setFailure('')
     try {
       // raw:true preserves reading the validation error body (details/error) on
       // !response.ok — 400/422 validation responses that apiFetch would not throw on.
@@ -2176,27 +2403,44 @@ function CreateTaskModal({
       })
 
       if (!response.ok) {
-        const errorData = await response.json()
-        const errorMsg = errorData.details ? errorData.details.join(', ') : errorData.error
-        throw new Error(errorMsg)
+        const data = await response.json().catch(() => ({}))
+        const details = Array.isArray(data.details) ? data.details.map((item: any) => item?.message ?? item).join(', ') : ''
+        throw new Error(details || data.error || 'Check the task fields and try again.')
       }
 
-      onCreated()
-      onClose()
+      const { task } = await response.json()
+      if (!Number.isSafeInteger(task?.id) || String(task.project_id) !== formData.project_id) {
+        throw new SyntaxError()
+      }
+      if (mounted.current) latestCreated.current(task.id, formData.project_id, projectFilter)
     } catch (error) {
-      log.error('Error creating task:', error)
+      if (!mounted.current) return
+      if (error instanceof SyntaxError || uncertainDecision(error)) {
+        setUncertain(true)
+        setFailure('Could not confirm creation. Check the board before creating another task.')
+      } else {
+        locked.current = false
+        setFailure(error instanceof Error ? error.message : 'Could not create task.')
+      }
+      setPending(false)
     }
   }
 
-  const dialogRef = useFocusTrap(onClose)
+  const dismiss = () => { if (!pending) onClose() }
+  const dialogRef = useFocusTrap(dismiss)
 
   return (
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4" onClick={(e) => { if (e.target === e.currentTarget) onClose() }}>
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="create-task-title" className="bg-card border border-border rounded-lg max-w-md w-full">
-        <form onSubmit={handleSubmit} className="p-6">
+    <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-4" onClick={(e) => { if (e.target === e.currentTarget) dismiss() }}>
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="create-task-title" className="bg-card border border-border rounded-lg max-w-md w-full min-w-0 max-h-[92dvh] overflow-y-auto wrap-anywhere">
+        <form onSubmit={handleSubmit} className="p-3 sm:p-6"
+          onKeyDown={event => {
+            if (pending && event.key === 'Tab') event.preventDefault()
+            if (event.key === 'Escape' && event.target instanceof HTMLSelectElement &&
+                globalThis.CSS?.supports?.('selector(:open)') && event.target.matches(':open')) event.stopPropagation()
+          }}>
           <h3 id="create-task-title" className="text-xl font-bold text-foreground mb-4">{t('createNewTask')}</h3>
           
-          <div className="space-y-4">
+          <fieldset disabled={pending || uncertain} className="min-w-0 space-y-4">
             <div>
               <label htmlFor="create-title" className="block text-sm text-muted-foreground mb-1">{t('fieldTitle')}</label>
               <input
@@ -2222,7 +2466,7 @@ function CreateTaskModal({
               <p className="text-[11px] text-muted-foreground mt-1">Tip: type <span className="font-mono">@</span> for mention autocomplete.</p>
             </div>
             
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid sm:grid-cols-2 gap-4">
               <div>
                 <label htmlFor="create-priority" className="block text-sm text-muted-foreground mb-1">{t('fieldPriority')}</label>
                 <select
@@ -2242,11 +2486,16 @@ function CreateTaskModal({
                 <label htmlFor="create-project" className="block text-sm text-muted-foreground mb-1">{t('fieldProject')}</label>
                 <select
                   id="create-project"
-                  value={formData.project_id}
-                  onChange={(e) => setFormData(prev => ({ ...prev, project_id: e.target.value }))}
+                  value={validProject ? formData.project_id : ''}
+                  onChange={(e) => {
+                    setConfirmedFilter(projectFilter)
+                    setFailure('')
+                    setFormData(prev => ({ ...prev, project_id: e.target.value }))
+                  }}
                   className="w-full bg-surface-1 text-foreground border border-border rounded-md px-3 py-2 focus:outline-hidden focus:ring-1 focus:ring-primary/50"
                 >
-                  {projects.map(project => (
+                  {!validProject && <option value="" disabled>Choose project</option>}
+                  {active.map(project => (
                     <option key={project.id} value={String(project.id)}>
                       {project.name} ({project.ticket_prefix})
                     </option>
@@ -2342,13 +2591,19 @@ function CreateTaskModal({
                 </div>
               )}
             </div>
-          </div>
+          </fieldset>
 
-          <div className="flex gap-3 mt-6">
-            <Button type="submit" className="flex-1" disabled={isRecurring && !parsedSchedule}>
+          {(pending || message) && (
+            <p role={pending ? 'status' : 'alert'} ref={errorRef} tabIndex={-1} className="mt-4 text-sm text-foreground">
+              {pending ? 'Creating…' : message}
+            </p>
+          )}
+          <div className="flex flex-wrap gap-3 mt-6">
+            {uncertain ? <Button type="button" className="h-auto whitespace-normal" onClick={onCheck}>Check board</Button> :
+            <Button type="submit" className="h-auto min-h-11 flex-auto whitespace-normal" disabled={pending || !ready || !validProject || (isRecurring && !parsedSchedule)}>
               {isRecurring ? t('createRecurringTask') : t('createTask')}
-            </Button>
-            <Button type="button" variant="secondary" onClick={onClose} className="flex-1">
+            </Button>}
+            <Button type="button" variant="secondary" disabled={pending} onClick={dismiss} className="h-auto min-h-11 flex-auto whitespace-normal">
               {t('cancel')}
             </Button>
           </div>

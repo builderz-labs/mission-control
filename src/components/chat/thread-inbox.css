@@ -1,0 +1,496 @@
+.thread-room {
+  --room: hsl(var(--card));
+  --rail: hsl(var(--background));
+  --ink: hsl(var(--foreground));
+  --action: hsl(var(--primary));
+  --on-action: hsl(var(--primary-foreground));
+  --decision: var(--action);
+  --quiet: color-mix(in srgb, var(--ink) 74%, var(--room));
+  --rule: color-mix(in srgb, var(--ink) 12%, transparent);
+  --raised: color-mix(in srgb, var(--ink) 6%, var(--room));
+  background: var(--room);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.void .thread-room {
+  --room: #1b1e23;
+  --rail: #15171c;
+  --ink: #eff0f4;
+  --action: #b7e9a1;
+  --on-action: #182419;
+  --decision: #efc287;
+  --quiet: #b0b6c1;
+  --raised: #2a2e35;
+}
+.thread-room :is(button, input, select, textarea, summary, a, [tabindex]):focus-visible {
+  outline: 2px solid var(--action);
+  outline-offset: 2px;
+}
+.thread-room button {
+  cursor: pointer;
+  max-width: 100%;
+}
+.thread-room :disabled {
+  cursor: not-allowed;
+}
+.thread-room aside {
+  background: var(--rail);
+  padding: 1rem 0.75rem;
+  border-color: var(--rule);
+}
+.thread-caption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem;
+  padding: 0 0.25rem 0.5rem 0.625rem;
+}
+.thread-caption:not(:first-child) {
+  margin-top: 1.55rem;
+}
+.thread-caption :is(h2, h3) {
+  color: var(--quiet);
+  font-size: 0.6875rem;
+  text-transform: uppercase;
+  letter-spacing: 0.13em;
+}
+.thread-caption button,
+.thread-actions button {
+  font-size: 0.8125rem;
+}
+.thread-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+  min-height: 48px;
+  padding: 0.55rem 0.625rem;
+  border-radius: 0.5rem;
+  text-align: left;
+  font-size: 0.875rem;
+}
+.thread-row:hover,
+.thread-room button:not(:disabled):hover {
+  background-color: var(--raised);
+}
+.thread-row[aria-current='true'],
+.thread-row[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  box-shadow: inset 2px 0 var(--action);
+}
+.thread-unread {
+  display: block;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--action);
+}
+.thread-mark {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 10px;
+  color: var(--quiet);
+  background: color-mix(in srgb, currentColor 13%, var(--room));
+}
+.void .thread-mark[data-tone='0'] {
+  color: #b3d5ff;
+}
+.void .thread-mark[data-tone='1'] {
+  color: #ddc3ff;
+}
+.void .thread-mark[data-tone='2'] {
+  color: #b6e8ac;
+}
+.void .thread-mark[data-tone='3'] {
+  color: #ffd0a0;
+}
+.void .thread-mark[data-tone='4'] {
+  color: #95e0e1;
+}
+.thread-stack {
+  display: flex;
+  flex: none;
+}
+.thread-stack:has(:nth-child(2)) .thread-mark {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+}
+.thread-stack:has(:nth-child(2)) svg {
+  width: 16px;
+}
+.thread-stack .thread-mark + .thread-mark {
+  margin: 10px 0 0 -12px;
+  box-shadow: 0 0 0 2px var(--rail);
+}
+.thread-main {
+  container-type: inline-size;
+  background: var(--room);
+}
+.thread-main > * {
+  width: min(100%, 50rem);
+  margin-inline: auto;
+  padding-inline: clamp(16px, 4cqi, 32px);
+}
+.thread-heading {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding-block: 1.45rem 1.1rem;
+  position: relative;
+}
+.thread-heading::after {
+  content: '';
+  position: absolute;
+  inset: auto clamp(16px, 4cqi, 32px) 0;
+  height: 1px;
+  background: var(--rule);
+}
+.thread-heading h2 {
+  font-size: 1.375rem;
+  line-height: 1.25;
+  letter-spacing: -0.03em;
+}
+.thread-heading span {
+  color: var(--quiet);
+  font-variant-numeric: tabular-nums;
+}
+.thread-log {
+  padding-block: 0.5rem 1rem;
+  scroll-padding-block: 1rem;
+  scrollbar-width: thin;
+}
+.thread-log > button {
+  display: block;
+  margin-inline: auto;
+  font-size: 0.75rem;
+  color: var(--quiet);
+}
+.thread-log article {
+  padding: 0.875rem 0 0.25rem 46px;
+}
+.thread-log article[data-grouped='true'] {
+  padding-top: 0.125rem;
+}
+.thread-author {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  position: relative;
+  color: var(--quiet);
+  font-size: 0.8125rem;
+}
+.thread-author strong {
+  color: var(--ink);
+  font-size: 0.90625rem;
+  font-weight: 600;
+}
+.thread-author time {
+  color: var(--quiet);
+  margin-left: 0.25rem;
+}
+.thread-author .thread-mark {
+  position: absolute;
+  left: -46px;
+  top: -2px;
+}
+.thread-log article > p,
+.thread-reply > p {
+  font-size: 0.9375rem;
+  color: color-mix(in srgb, var(--ink) 92%, var(--room));
+  line-height: 1.6;
+  margin: 0.25rem 0;
+}
+.thread-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.125rem 0.375rem;
+}
+.thread-actions > span:first-child {
+  color: var(--quiet);
+}
+.thread-actions button {
+  min-height: 32px;
+  color: var(--quiet);
+}
+.thread-actions button:hover {
+  color: var(--ink);
+}
+.thread-log [data-state='streaming'] .thread-actions > span:first-child {
+  color: var(--action);
+}
+.thread-log [data-state='approval'] .thread-actions > span:first-child {
+  color: var(--decision);
+}
+.thread-log [data-state='approval'] .thread-actions button:first-of-type {
+  background: color-mix(in srgb, var(--decision) 11%, transparent);
+  color: var(--decision);
+}
+.thread-actions a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+}
+.thread-confirm {
+  margin-block: 0.75rem;
+  border-inline-start: 2px solid var(--decision);
+  padding-inline-start: 1rem;
+  font-size: 0.875rem;
+}
+.thread-confirm p {
+  max-width: 62ch;
+  line-height: 1.6;
+}
+.thread-confirm button {
+  margin: 0.625rem 0.5rem 0 0;
+}
+.thread-confirm button:first-of-type {
+  background: var(--decision);
+  color: var(--on-action);
+  padding-inline: 0.875rem;
+}
+.thread-tools {
+  margin-top: 0.375rem;
+  border-inline-start: 1px solid var(--rule);
+  padding-left: 0.75rem;
+  font-size: 0.8125rem;
+  color: var(--quiet);
+}
+.thread-tools summary {
+  min-height: 30px;
+  align-content: center;
+  cursor: pointer;
+}
+.thread-reply {
+  margin-top: 1.25rem;
+}
+.thread-compose {
+  padding-block: 0.75rem 1.5rem;
+}
+.thread-compose > div,
+.thread-compose > p {
+  margin-bottom: 0.625rem;
+}
+.thread-compose fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 0.75rem;
+  padding: 0.625rem 1rem 0.75rem;
+  border-radius: 0.875rem;
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--rule);
+}
+.thread-compose fieldset:focus-within {
+  box-shadow: inset 0 0 0 1px var(--action);
+}
+.thread-target {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  width: 100%;
+  font-size: 0.8125rem;
+  color: var(--quiet);
+}
+.thread-target select {
+  width: auto;
+  max-width: 100%;
+  min-height: 34px;
+  background: var(--raised);
+  color: var(--ink);
+  font-size: 0.875rem;
+  padding: 0.125rem 0.25rem;
+  font-weight: 600;
+}
+.thread-compose textarea {
+  padding: 0.375rem 0;
+  line-height: 1.5;
+  font-size: 0.9375rem;
+  background: transparent;
+  color: var(--ink);
+}
+.thread-compose textarea::placeholder {
+  color: var(--quiet);
+}
+.thread-compose fieldset p {
+  color: var(--quiet);
+  line-height: 1.5;
+}
+.thread-compose fieldset label:last-of-type {
+  min-height: 40px;
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+.thread-compose input {
+  width: 1rem;
+  height: 1rem;
+  accent-color: var(--action);
+  flex: none;
+}
+.thread-compose .thread-send {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding-inline: 0.875rem;
+  background: var(--action);
+  color: var(--on-action);
+  font-weight: 600;
+  font-size: 0.8125rem;
+  border-radius: 0.625rem;
+}
+.thread-send span {
+  font-size: 1.1rem;
+}
+.thread-room :is(.thread-send, .thread-confirm button:first-of-type):not(:disabled):hover {
+  background: var(--ink);
+  color: var(--room);
+}
+@container (max-width: 32rem) {
+  .thread-heading {
+    padding-block: 0.625rem;
+  }
+  .thread-heading h2 {
+    font-size: 1.125rem;
+  }
+  .thread-compose {
+    padding-block: 0.5rem 0.75rem;
+  }
+  .thread-compose fieldset {
+    padding: 0.625rem 0.75rem;
+  }
+  .thread-main :is(button, select, summary) {
+    min-height: 44px;
+  }
+  .thread-log article {
+    padding-left: 0;
+  }
+  .thread-author .thread-mark {
+    position: static;
+  }
+  .thread-compose .thread-send {
+    flex-grow: 1;
+  }
+}
+@media (forced-colors: active) {
+  .thread-room :focus-visible {
+    outline-color: Highlight !important;
+  }
+  .thread-row[aria-current='true'],
+  .thread-compose fieldset {
+    border: 1px solid CanvasText;
+  }
+}
+.thread-compose .thread-target {
+  white-space: nowrap;
+  width: auto;
+  flex: 1 1 11rem;
+  min-width: 0;
+}
+.thread-context-trigger {
+  font-size: 0.8125rem;
+  min-height: 36px;
+  border-radius: 0.5rem;
+  margin-inline-start: auto;
+  padding-inline: 0.5rem;
+}
+.thread-context {
+  margin: auto;
+  width: min(32rem, 94vw);
+  max-height: 88dvh;
+  border-radius: 1rem;
+  color: var(--ink);
+  background: var(--room);
+  border: 1px solid var(--rule);
+}
+.thread-context::backdrop {
+  background: rgb(0 0 0 / 0.55);
+}
+.thread-context > div {
+  padding: 1.125rem;
+  font-size: 0.875rem;
+}
+.thread-context header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+}
+.thread-context h3 {
+  font-weight: 600;
+  font-size: 1.125rem;
+}
+.thread-context p,
+.thread-reference small {
+  color: var(--quiet);
+  margin-block: 0.5rem;
+  display: block;
+}
+.thread-context :is(button, a) {
+  display: inline-block;
+  min-height: 44px;
+  padding: 0.625rem;
+  color: var(--action);
+  text-align: start;
+}
+.thread-context .thread-reference {
+  width: 100%;
+  color: var(--ink);
+  border-top: 1px solid var(--rule);
+}
+.thread-context pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--raised);
+  padding: 0.75rem;
+  margin-block: 0.75rem;
+  font-size: 0.8125rem;
+}
+.thread-context footer {
+  margin-top: 0.75rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--rule);
+}
+.thread-context footer p {
+  margin: 0 0.625rem;
+}
+@media (forced-colors: none) {
+  .thread-room .thread-compose textarea:focus-visible {
+    outline: none;
+  }
+  .thread-compose fieldset:has(textarea:focus-visible) {
+    box-shadow: inset 0 0 0 2px var(--action);
+  }
+}
+.thread-main {
+  scroll-padding-block: 1rem;
+}
+.thread-compose textarea {
+  scroll-margin-block: 0.75rem;
+}
+.thread-attached {
+  width: 100%;
+  min-width: 0;
+  color: var(--quiet);
+  font-size: 0.8125rem;
+}
+.thread-attached summary {
+  cursor: pointer;
+  padding-block: 0.5rem;
+}
+.thread-attached pre {
+  max-height: 9rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.thread-attached button {
+  color: var(--action);
+}

@@ -43,6 +43,10 @@
     "loginFailed": "ログインに失敗しました",
     "enterUsername": "ユーザー名を入力",
     "enterPassword": "パスワードを入力",
+    "installApp": "Mission Control をインストール",
+    "installHelp": "Mission Control のインストール方法",
+    "installIos": "Safari でこのページを開き、「共有」、「ホーム画面に追加」、「追加」の順にタップします。",
+    "installBrowser": "ブラウザのメニューで「アプリをインストール」または「ホーム画面に追加」を探してください。どちらもない場合は別のブラウザをお試しください。",
     "orchestrationTagline": "OpenClaw エージェントオーケストレーション",
     "accessRequestSubmitted": "アクセスリクエストが送信されました",
     "accessRequestDescription": "リクエストは管理者に送信されました。承認後にサインインできるようになります。",
@@ -78,6 +82,9 @@
     "advancedSettings": "Advanced Settings"
   },
   "nav": {
+    "missions": "ミッション",
+    "performance": "パフォーマンス",
+    "runtimes": "ランタイム",
     "overview": "概要",
     "agents": "エージェント",
     "tasks": "タスク",
@@ -173,6 +180,7 @@
     "jumpToSearch": "ページ、タスク、エージェントに移動...",
     "searchPlaceholder": "タスク、エージェント、アクティビティを検索、またはページコマンドを入力...",
     "searching": "検索中...",
+    "searchUnavailable": "レコードを検索できません。",
     "noResults": "結果が見つかりません",
     "typeToSearch": "入力してエンティティを検索、またはページに即座にジャンプ",
     "gatewayConnection": "ゲートウェイ接続",

@@ -1,3 +1,4 @@
+import { runtimeScanDisabled } from './runtime-scan'
 import crypto from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
@@ -208,6 +209,10 @@ export interface RuntimeStatus {
   authRequired: boolean
   authHint: string
   authenticated: boolean
+  scanDisabled?: boolean
+  configured?: boolean
+  loginVerified?: boolean
+  reachable?: boolean
 }
 
 export interface InstallJob {
@@ -388,12 +393,7 @@ function detectOpenClaw(): RuntimeStatus {
   const meta = RUNTIME_META.openclaw
   let installed = false
   let version: string | null = null
-  let running = false
-
-  // Check config file existence
-  if (config.openclawConfigPath && existsSync(config.openclawConfigPath)) {
-    installed = true
-  }
+  const configured = !!config.openclawConfigPath && existsSync(config.openclawConfigPath)
 
   // Try to get version
   try {
@@ -410,24 +410,8 @@ function detectOpenClaw(): RuntimeStatus {
     // binary not found
   }
 
-  // Check if gateway port is listening (simple sync check)
-  try {
-    const net = require('node:net')
-    const socket = new net.Socket()
-    socket.setTimeout(500)
-    new Promise<boolean>((resolve) => {
-      socket.once('connect', () => { socket.destroy(); resolve(true) })
-      socket.once('error', () => { socket.destroy(); resolve(false) })
-      socket.once('timeout', () => { socket.destroy(); resolve(false) })
-      socket.connect(config.gatewayPort, config.gatewayHost)
-    })
-    // We can't await here synchronously, so just check config existence for "running"
-    running = installed
-  } catch {
-    // ignore
-  }
-
-  return { id: 'openclaw', ...meta, installed, version, running, authenticated: true }
+  // The synchronous scanner cannot establish a gateway handshake.
+  return { id: 'openclaw', ...meta, installed, version, configured, running: false, authenticated: false }
 }
 
 function detectHermes(): RuntimeStatus {
@@ -573,6 +557,7 @@ function detectClaude(): RuntimeStatus {
   //
   // Strategy: check ~/.claude.json first (most common), then
   // ~/.claude/.credentials.json, then fall back to `claude auth status --json`.
+  let loginVerified: boolean | undefined
   let authenticated = false
   if (installed) {
     try {
@@ -612,7 +597,8 @@ function detectClaude(): RuntimeStatus {
         })
         if (result.status === 0) {
           const json = JSON.parse(result.stdout?.toString() || '{}')
-          authenticated = json.loggedIn === true
+          if (typeof json.loggedIn === 'boolean') loginVerified = json.loggedIn
+          authenticated = loginVerified === true
         }
       } catch {
         // ignore — binary may not support --json flag in older versions
@@ -620,7 +606,7 @@ function detectClaude(): RuntimeStatus {
     }
   }
 
-  return { id: 'claude', ...meta, installed, version, running: false, authenticated }
+  return { id: 'claude', ...meta, installed, version, running: false, authenticated, loginVerified }
 }
 
 function detectCodex(): RuntimeStatus {
@@ -662,21 +648,12 @@ const DETECTORS: Record<RuntimeId, () => RuntimeStatus> = {
   opencode: detectOpenCode,
 }
 
-/**
- * MC_DISABLE_RUNTIME_SCAN=1 skips executing local binaries for version and
- * auth probes. Use it for demo instances, screenshots, and CI, or wherever
- * the dashboard should not read tool versions off the host machine.
- */
-function runtimeScanDisabled(): boolean {
-  const raw = (process.env.MC_DISABLE_RUNTIME_SCAN || '').trim().toLowerCase()
-  return raw === '1' || raw === 'true' || raw === 'yes'
-}
-
 function undetectedStub(id: RuntimeId): RuntimeStatus {
   const meta = RUNTIME_META[id]
   return {
     id,
     name: meta?.name || id,
+    scanDisabled: true,
     description: meta?.description || '',
     installed: false,
     version: null,

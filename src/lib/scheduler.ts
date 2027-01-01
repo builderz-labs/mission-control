@@ -10,6 +10,10 @@ import { pruneGatewaySessionsOlderThan, getAgentLiveStatuses } from './sessions'
 import { eventBus } from './event-bus'
 import { syncSkillsFromDisk } from './skill-sync'
 import { syncLocalAgents } from './local-agent-sync'
+import {
+  readDependencyWake, registerDependencyWake, runDependencyWakes, setDependencyWakePaused,
+  type ReceiptKey, type Registration, type WakeKey,
+} from './dependency-wakes'
 import { dispatchAssignedTasks, runAegisReviews, requeueStaleTasks, autoRouteInboxTasks, reconcileDeferredTaskCompletions } from './task-dispatch'
 import { spawnRecurringTasks } from './recurring-tasks'
 import { resolveSharedRuntimeWorkspaceId } from './workspace-isolation'
@@ -440,6 +444,19 @@ function getNextDailyMs(hour: number): number {
   return next.getTime() - now.getTime()
 }
 
+/** Local host API only. Never accept these registrations from task metadata. */
+export function scheduleDependencyWake(input: Registration): boolean {
+  return registerDependencyWake(getDatabase(), input)
+}
+
+export function getDependencyWake(key: ReceiptKey) {
+  return readDependencyWake(getDatabase(), key)
+}
+
+export function pauseDependencyWake(key: WakeKey, paused: boolean): boolean {
+  return setDependencyWakePaused(getDatabase(), key, paused)
+}
+
 /** Check and run due tasks */
 async function tick() {
   const now = Date.now()
@@ -478,8 +495,20 @@ async function tick() {
           })
         : id === 'task_dispatch' ? await autoRouteInboxTasks().then(async (routeResult) => {
             const reconcileResult = await reconcileDeferredTaskCompletions()
+            // Only the automatic tick drains trusted registrations. Keep
+            // unrelated dispatch running if the wake store is unavailable.
+            let resumed = 0
+            try {
+              if (isSettingEnabled('general.dependency_wakes', false)) {
+                resumed = runDependencyWakes(getDatabase(), undefined, task => {
+                  eventBus.broadcast('task.status_changed', { ...task, status: 'assigned', previous_status: 'backlog' })
+                })
+              }
+            } catch (err) {
+              logger.error({ err }, 'Dependency wake reconciliation failed')
+            }
             const dispatchResult = await dispatchAssignedTasks()
-            const parts = [reconcileResult.message, routeResult.message, dispatchResult.message].filter(m => m && !m.includes('No ') && !m.includes('none completed'))
+            const parts = [resumed ? `Resumed ${resumed} dependency task(s)` : '', reconcileResult.message, routeResult.message, dispatchResult.message].filter(m => m && !m.includes('No ') && !m.includes('none completed'))
             return { ok: routeResult.ok && reconcileResult.ok && dispatchResult.ok, message: parts.join(' | ') || 'No tasks to reconcile, route, or dispatch' }
           })
         : id === 'aegis_review' ? await runAegisReviews()

@@ -1,3 +1,4 @@
+import { taskSource, ThreadError } from '@/lib/thread-store'
 import { NextRequest, NextResponse } from 'next/server';
 import { getDatabase, Task, db_helpers } from '@/lib/db';
 import { eventBus } from '@/lib/event-bus';
@@ -28,14 +29,14 @@ function mapTaskRow(task: any): Task & { tags: string[]; metadata: Record<string
   }
 }
 
-function resolveProjectId(db: ReturnType<typeof getDatabase>, workspaceId: number, requestedProjectId?: number): number {
+function resolveProjectId(db: ReturnType<typeof getDatabase>, workspaceId: number, requestedProjectId?: number): number | null {
   if (typeof requestedProjectId === 'number' && Number.isFinite(requestedProjectId)) {
     const project = db.prepare(`
       SELECT id FROM projects
       WHERE id = ? AND workspace_id = ? AND status = 'active'
       LIMIT 1
     `).get(requestedProjectId, workspaceId) as { id: number } | undefined
-    if (project) return project.id
+    return project?.id ?? null
   }
 
   const fallback = db.prepare(`
@@ -224,9 +225,6 @@ export async function POST(request: NextRequest) {
 
     const normalizedStatus = normalizeTaskCreateStatus(status, finalAssignedTo)
 
-    // Resolve project_id for the task
-    const resolvedProjectId = resolveProjectId(db, workspaceId, project_id)
-    
     const now = Math.floor(Date.now() / 1000);
     const mentionResolution = resolveMentionRecipients(description || '', db, workspaceId);
     if (mentionResolution.unresolved.length > 0) {
@@ -238,7 +236,14 @@ export async function POST(request: NextRequest) {
 
     const resolvedCompletedAt = completed_at ?? (normalizedStatus === 'done' ? now : null)
 
+    const source = body.chat_turn_id
     const createTaskTx = db.transaction(() => {
+      if (source) {
+        const linked = taskSource(db, user, source)
+        if (linked.task) return { id: linked.task, duplicate: true }
+      }
+      const resolvedProjectId = resolveProjectId(db, workspaceId, project_id)
+      if (resolvedProjectId === null) return null
       db.prepare(`
         UPDATE projects
         SET ticket_counter = ticket_counter + 1, updated_at = unixepoch()
@@ -284,10 +289,17 @@ export async function POST(request: NextRequest) {
         JSON.stringify(metadata),
         workspaceId
       )
-      return Number(dbResult.lastInsertRowid)
+      const id = Number(dbResult.lastInsertRowid)
+      if (source) db.prepare('UPDATE chat_turns SET task=? WHERE id=?').run(id, source)
+      return { id, duplicate: false }
     })
 
-    const taskId = createTaskTx()
+    const created = createTaskTx.immediate()
+    if (created === null) {
+      return NextResponse.json({ error: 'Project unavailable. Choose an active project.' }, { status: 409 })
+    }
+    const { id: taskId, duplicate } = created
+    if (duplicate) return NextResponse.json({ task: { id: taskId }, duplicate: true })
     
     // Log activity
     db_helpers.logActivity('task_created', 'task', taskId, actor, `Created task: ${title}`, {
@@ -364,6 +376,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ task: parsedTask }, { status: 201 });
   } catch (error) {
+    if (error instanceof ThreadError) return NextResponse.json({ error: 'Thread unavailable' }, { status: 403 })
     logger.error({ err: error }, 'POST /api/tasks error');
     return NextResponse.json({ error: 'Failed to create task' }, { status: 500 });
   }
@@ -373,6 +386,7 @@ export async function POST(request: NextRequest) {
  * PUT /api/tasks - Update multiple tasks (for drag-and-drop status changes)
  */
 export async function PUT(request: NextRequest) {
+  const holdDenied = 'Agent keys may not resume tasks awaiting the owner.'
   const auth = requireRole(request, 'operator');
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
@@ -419,6 +433,9 @@ export async function PUT(request: NextRequest) {
       for (const task of tasksToUpdate) {
         const oldTask = db.prepare('SELECT * FROM tasks WHERE id = ? AND workspace_id = ?').get(task.id, workspaceId) as Task;
         if (!oldTask) continue;
+        if (oldTask.status === 'awaiting_owner' && task.status !== 'awaiting_owner' && isConfinedAgent(auth.user)) {
+          throw new Error(holdDenied)
+        }
         updatedTasks.push(task)
 
         if (task.status === 'done' && !hasAegisApproval(db, task.id, workspaceId)) {
@@ -468,7 +485,7 @@ export async function PUT(request: NextRequest) {
   } catch (error) {
     logger.error({ err: error }, 'PUT /api/tasks error');
     const message = error instanceof Error ? error.message : 'Failed to update tasks'
-    if (message.includes('Aegis approval required')) {
+    if (message.includes('Aegis approval required') || message === holdDenied) {
       return NextResponse.json({ error: message }, { status: 403 });
     }
     return NextResponse.json({ error: 'Failed to update tasks' }, { status: 500 });

@@ -478,6 +478,7 @@ export function useWebSocket() {
       if (seq !== null) {
         if (lastSeqRef.current !== null && seq > lastSeqRef.current + 1) {
           log.warn(`Event sequence gap: expected ${lastSeqRef.current + 1}, received ${seq}`)
+          window.dispatchEvent(new Event('mc:stream-gap'))
         }
         lastSeqRef.current = seq
       }

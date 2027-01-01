@@ -19,18 +19,18 @@ function sliceBetween(start: string, end: string): string {
 
 describe('claude runtime dispatch routing (#602)', () => {
   it('selects agent_runtime_type in the dispatch query', () => {
-    const dispatchLoop = sliceBetween('export async function dispatchAssignedTasks()', '// Auto-routing:')
+    const dispatchLoop = sliceBetween('export async function dispatchAssignedTasks(', '// Auto-routing:')
     expect(dispatchLoop).toContain('a.runtime_type as agent_runtime_type')
   })
 
   it('routes claude-runtime agents before the gateway/direct selection', () => {
-    const dispatchLoop = sliceBetween('export async function dispatchAssignedTasks()', '// Auto-routing:')
+    const dispatchLoop = sliceBetween('export async function dispatchAssignedTasks(', '// Auto-routing:')
     const claudeBranch = dispatchLoop.indexOf("=== 'claude'")
-    const directBranch = dispatchLoop.indexOf('useDirectApi && !targetSession')
+    const directBranch = dispatchLoop.indexOf("route.runtime !== 'openclaw'")
     expect(claudeBranch).toBeGreaterThan(-1)
     expect(directBranch).toBeGreaterThan(-1)
     expect(claudeBranch).toBeLessThan(directBranch)
-    expect(dispatchLoop).toContain('dispatchViaClaudeSession(task, prompt)')
+    expect(dispatchLoop).toContain('dispatchViaClaudeSession(task, prompt, route.model)')
   })
 
   it('never falls back from the claude session path to another provider', () => {

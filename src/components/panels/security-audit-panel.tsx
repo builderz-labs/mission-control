@@ -1,12 +1,11 @@
 'use client'
 
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useEffect, useRef } from 'react'
 import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
 import { Loader } from '@/components/ui/loader'
 import { useMissionControl } from '@/store'
 import { useSmartPoll } from '@/lib/use-smart-poll'
-import { useNavigateToPanel } from '@/lib/navigation'
 import {
   LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer
 } from 'recharts'
@@ -69,21 +68,6 @@ interface TimelinePoint {
   toolCalls: number
 }
 
-interface EvalScore {
-  layer: string
-  score: number
-  maxScore: number
-}
-
-interface AgentEval {
-  agentId: number
-  name: string
-  scores: EvalScore[]
-  convergence: number
-  driftDetected: boolean
-  lastEvalAt: number
-}
-
 type CheckSeverity = 'critical' | 'high' | 'medium' | 'low'
 
 interface ScanCheck {
@@ -116,12 +100,6 @@ interface SecurityAuditData {
   rateLimits: RateLimitSignal[]
   injectionAttempts: InjectionAttempt[]
   timeline: TimelinePoint[]
-}
-
-interface AgentEvalsData {
-  agents: AgentEval[]
-  overallConvergence: number
-  driftAlerts: string[]
 }
 
 const SCAN_STATUS_ICON: Record<string, string> = { pass: '+', fail: 'x', warn: '!' }
@@ -194,24 +172,45 @@ function ScanCategoryRow({ label, icon, category, failingCount }: {
 }
 
 export function SecurityAuditPanel() {
+  const user = useMissionControl(state => state.currentUser)
+  const tenant = useMissionControl(state => state.activeTenant?.id)
+  const scope = JSON.stringify([user?.id, user?.role, user?.workspace_id, user?.tenant_id, tenant])
+  const t = useTranslations('auditTrail')
+  const setSecurityPosture = useMissionControl(state => state.setSecurityPosture)
+  useEffect(() => {
+    setSecurityPosture(undefined)
+  }, [scope, setSecurityPosture])
+  if (!user) return null
+  if (user.role !== 'admin') return <div role="alert">{t('adminRequired')}</div>
+  return <SecurityAuditContent key={scope} />
+}
+
+function SecurityAuditContent() {
   const t = useTranslations('securityAudit')
-  const { setSecurityPosture } = useMissionControl()
-  const navigateToPanel = useNavigateToPanel()
+  const setSecurityPosture = useMissionControl(state => state.setSecurityPosture)
+  const common = useTranslations('common')
 
   const [selectedTimeframe, setSelectedTimeframe] = useState<'hour' | 'day' | 'week' | 'month'>('day')
   const [data, setData] = useState<SecurityAuditData | null>(null)
-  const [evalsData, setEvalsData] = useState<AgentEvalsData | null>(null)
+  const [error, setError] = useState(false)
+  const latest = useRef(0)
+  const previousTimeframe = useRef(selectedTimeframe)
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   const [isLoading, setIsLoading] = useState(false)
 
   const fetchData = useCallback(async () => {
+    const request = ++latest.current
     setIsLoading(true)
     try {
-      const [auditRes, evalsRes] = await Promise.all([
-        fetch(`/api/security-audit?timeframe=${selectedTimeframe}`),
-        fetch(`/api/agents/evals?timeframe=${selectedTimeframe}`),
-      ])
-      if (auditRes.ok) {
-        const audit = await auditRes.json()
+      const auditRes = await fetch(`/api/security-audit?timeframe=${selectedTimeframe}`)
+      if (!auditRes.ok) throw new Error('Security audit unavailable')
+      const audit = await auditRes.json()
+      if (mounted.current && request === latest.current) {
+        setError(false)
         // API returns authEvents as { loginFailures, tokenRotations, accessDenials, recentEvents }
         // but the panel expects authEvents to be an array of AuthEvent
         if (audit.authEvents && !Array.isArray(audit.authEvents)) {
@@ -297,16 +296,22 @@ export function SecurityAuditPanel() {
           setSecurityPosture(audit.posture)
         }
       }
-      if (evalsRes.ok) {
-        const evals = await evalsRes.json()
-        setEvalsData(evals)
-      }
     } catch {
-      // Silent failure — data will remain stale
+      if (!mounted.current || request !== latest.current) return
+      setData(null)
+      setSecurityPosture(undefined)
+      setError(true)
     } finally {
-      setIsLoading(false)
+      if (request === latest.current) setIsLoading(false)
     }
   }, [selectedTimeframe, setSecurityPosture])
+
+  useEffect(() => {
+    if (previousTimeframe.current === selectedTimeframe) return
+    previousTimeframe.current = selectedTimeframe
+    setData(null)
+    void fetchData()
+  }, [selectedTimeframe, fetchData])
 
   useSmartPoll(fetchData, 30_000)
 
@@ -374,7 +379,11 @@ export function SecurityAuditPanel() {
         </div>
       </div>
 
-      {!data ? (
+      {error ? (
+        <div role="alert">
+          {t('title')} · {common('error')} <Button disabled={isLoading} onClick={fetchData}>{common('retry')}</Button>
+        </div>
+      ) : !data ? (
         <Loader variant="panel" label={t('loadingSecurityData')} />
       ) : (
         <div className="space-y-6">
@@ -676,97 +685,8 @@ export function SecurityAuditPanel() {
             )}
           </div>
 
-          {/* Agent Eval Dashboard */}
-          {evalsData && (
-            <div className="bg-card border border-border rounded-lg p-6">
-              <h2 className="text-xl font-semibold mb-4">{t('agentEvalDashboard')}</h2>
-
-              {/* Convergence gauge + drift alerts */}
-              <div className="flex items-center gap-6 mb-6">
-                <div className="relative w-20 h-20 shrink-0">
-                  <svg viewBox="0 0 36 36" className="w-20 h-20 -rotate-90">
-                    <circle cx="18" cy="18" r="15.9" fill="none" className="stroke-muted" strokeWidth="2.5" />
-                    <circle
-                      cx="18" cy="18" r="15.9" fill="none"
-                      className={postureRingColor(evalsData.overallConvergence)}
-                      strokeWidth="2.5"
-                      strokeDasharray={`${evalsData.overallConvergence} ${100 - evalsData.overallConvergence}`}
-                      strokeLinecap="round"
-                    />
-                  </svg>
-                  <div className="absolute inset-0 flex items-center justify-center">
-                    <span className={`text-lg font-bold ${postureColor(evalsData.overallConvergence)}`}>
-                      {evalsData.overallConvergence}
-                    </span>
-                  </div>
-                </div>
-                <div>
-                  <h3 className="text-sm font-medium text-foreground">{t('overallConvergence')}</h3>
-                  <p className="text-xs text-muted-foreground">{t('crossAgentAlignment')}</p>
-                  {evalsData.driftAlerts.length > 0 && (
-                    <div className="mt-2 space-y-1">
-                      {evalsData.driftAlerts.map((alert, i) => (
-                        <div key={i} className="text-xs text-red-400 flex items-center gap-1">
-                          <svg className="w-3 h-3" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
-                            <path d="M8 1l7 14H1L8 1z" />
-                            <path d="M8 6v4M8 12v1" />
-                          </svg>
-                          {alert}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Per-agent eval scores */}
-              {evalsData.agents.length === 0 ? (
-                <p className="text-sm text-muted-foreground text-center py-4">{t('noEvalData')}</p>
-              ) : (
-                <div className="space-y-3">
-                  {evalsData.agents.map(agent => (
-                    <div
-                      key={agent.agentId}
-                      className={`p-4 rounded-lg border ${
-                        agent.driftDetected ? 'border-red-500/50 bg-red-500/5' : 'border-border bg-secondary'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between mb-3">
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm font-medium text-foreground">{agent.name}</span>
-                          {agent.driftDetected && (
-                            <span className="text-2xs px-1.5 py-0.5 rounded bg-red-500/15 text-red-400">{t('drift')}</span>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs text-muted-foreground">{t('convergence')}</span>
-                          <span className={`text-sm font-bold ${postureColor(agent.convergence)}`}>{agent.convergence}%</span>
-                        </div>
-                      </div>
-                      <div className="grid grid-cols-4 gap-2">
-                        {agent.scores.map(s => (
-                          <div key={s.layer} className="text-center">
-                            <div className="text-2xs text-muted-foreground mb-1 truncate">{s.layer}</div>
-                            <div className="w-full bg-muted rounded-full h-1.5">
-                              <div
-                                className={`h-1.5 rounded-full ${
-                                  (s.score / s.maxScore) >= 0.8 ? 'bg-green-500'
-                                  : (s.score / s.maxScore) >= 0.5 ? 'bg-yellow-500'
-                                  : 'bg-red-500'
-                                }`}
-                                style={{ width: `${(s.score / s.maxScore) * 100}%` }}
-                              />
-                            </div>
-                            <div className="text-2xs text-foreground mt-0.5">{s.score}/{s.maxScore}</div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
+          {/* The evals API requires an agent and does not provide fleet convergence. */}
+          <p className="text-sm text-muted-foreground">{t('overallConvergence')} · {t('noEvalData')}</p>
         </div>
       )}
     </div>

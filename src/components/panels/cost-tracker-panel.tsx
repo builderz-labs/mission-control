@@ -24,6 +24,7 @@ interface TokenStats {
 interface UsageStats {
   summary: TokenStats
   models: Record<string, { totalTokens: number; totalCost: number; requestCount: number }>
+  sessionOrder?: string[]
   sessions: Record<string, { totalTokens: number; totalCost: number; requestCount: number }>
   timeframe: string
   recordCount: number
@@ -65,11 +66,9 @@ interface TaskCostsResponse {
   timeframe: string
 }
 
-interface SessionCostEntry {
-  sessionId: string; sessionKey?: string; model: string
-  totalTokens: number; inputTokens: number; outputTokens: number
-  totalCost: number; requestCount: number; firstSeen: string; lastSeen: string
-}
+const sessionSorts = ['cost', 'tokens', 'requests', 'recent'] as const
+type SessionSort = typeof sessionSorts[number]
+type SessionCostEntry = UsageStats['sessions'][string] & { sessionId: string }
 
 // ── Helpers ──────────────────────────────────────────
 
@@ -91,8 +90,20 @@ type Timeframe = 'hour' | 'day' | 'week' | 'month'
 // ── Main Component ──────────────────────────────────
 
 export function CostTrackerPanel() {
+  const user = useMissionControl(state => state.currentUser)
+  const tenant = useMissionControl(state => state.activeTenant?.id)
+  if (!user) return null
+  const scope = JSON.stringify([user.id, user.role, user.workspace_id, user.tenant_id, tenant])
+  return <CostTrackerContent key={scope} />
+}
+
+function CostTrackerContent() {
   const t = useTranslations('costTracker')
-  const { sessions } = useMissionControl()
+  const sessions = useMissionControl(state => state.sessions)
+  const common = useTranslations('common')
+  const pending = useRef<AbortController | null>(null)
+  const exporting = useRef<AbortController | null>(null)
+  const [error, setError] = useState(false)
 
   const [view, setView] = useState<View>('overview')
   const [timeframe, setTimeframe] = useState<Timeframe>('day')
@@ -105,72 +116,70 @@ export function CostTrackerPanel() {
   const [trendData, setTrendData] = useState<TrendData | null>(null)
   const [byAgentData, setByAgentData] = useState<ByAgentResponse | null>(null)
   const [taskData, setTaskData] = useState<TaskCostsResponse | null>(null)
-  const [sessionCosts, setSessionCosts] = useState<SessionCostEntry[]>([])
-  const [sessionSort, setSessionSort] = useState<'cost' | 'tokens' | 'requests' | 'recent'>('cost')
+  const [sessionSort, setSessionSort] = useState<SessionSort>('cost')
   const [expandedAgent, setExpandedAgent] = useState<string | null>(null)
 
-  const refreshTimer = useRef<ReturnType<typeof setInterval> | null>(null)
 
   const timeframeToDays = (tf: Timeframe): number => {
     switch (tf) { case 'hour': case 'day': return 1; case 'week': return 7; case 'month': return 30 }
   }
 
   const loadData = useCallback(async () => {
+    pending.current?.abort()
+    const controller = new AbortController()
+    pending.current = controller
+    const { signal } = controller
     setIsLoading(true)
     try {
       const [statsJson, trendJson, byAgentJson, taskJson] = await Promise.all([
-        apiFetch<UsageStats>(`/api/tokens?action=stats&timeframe=${timeframe}`),
-        apiFetch<TrendData>(`/api/tokens?action=trends&timeframe=${timeframe}`),
-        apiFetch<ByAgentResponse>(`/api/tokens/by-agent?days=${timeframeToDays(timeframe)}`),
-        apiFetch<TaskCostsResponse>(`/api/tokens?action=task-costs&timeframe=${timeframe}`),
+        apiFetch<UsageStats>(`/api/tokens?action=stats&timeframe=${timeframe}`, { signal }),
+        apiFetch<TrendData>(`/api/tokens?action=trends&timeframe=${timeframe}`, { signal }),
+        apiFetch<ByAgentResponse>(`/api/tokens/by-agent?days=${timeframeToDays(timeframe)}`, { signal }),
+        apiFetch<TaskCostsResponse>(`/api/tokens?action=task-costs&timeframe=${timeframe}`, { signal }),
       ])
+      if (signal.aborted) return
+      if (statsJson.timeframe !== timeframe || !statsJson.sessions || Array.isArray(statsJson.sessions) ||
+          typeof statsJson.sessions !== 'object' || Object.values(statsJson.sessions).some(row =>
+            !row || !Number.isFinite(row.totalCost) || !Number.isFinite(row.totalTokens) || !Number.isFinite(row.requestCount))) {
+        throw new Error('Invalid session statistics')
+      }
+      setError(false)
       setUsageStats(statsJson)
       setTrendData(trendJson)
       setByAgentData(byAgentJson)
       setTaskData(taskJson)
     } catch (err) {
+      if (signal.aborted) return
+      setError(true)
+      setUsageStats(null)
       log.error('Failed to load cost data:', err)
     } finally {
-      setIsLoading(false)
+      if (!signal.aborted) setIsLoading(false)
     }
   }, [timeframe])
 
-  const loadSessionCosts = useCallback(async () => {
-    try {
-      const data = await apiFetch<{ sessions?: SessionCostEntry[] }>(`/api/tokens?action=session-costs&timeframe=${timeframe}`)
-      if (Array.isArray(data?.sessions)) {
-        setSessionCosts(data.sessions)
-      } else if (usageStats?.sessions) {
-        setSessionCosts(Object.entries(usageStats.sessions).map(([id, stats]) => ({
-          sessionId: id, model: '', totalTokens: stats.totalTokens, inputTokens: 0,
-          outputTokens: 0, totalCost: stats.totalCost, requestCount: stats.requestCount,
-          firstSeen: '', lastSeen: '',
-        })))
-      }
-    } catch {
-      if (usageStats?.sessions) {
-        setSessionCosts(Object.entries(usageStats.sessions).map(([id, stats]) => ({
-          sessionId: id, model: '', totalTokens: stats.totalTokens, inputTokens: 0,
-          outputTokens: 0, totalCost: stats.totalCost, requestCount: stats.requestCount,
-          firstSeen: '', lastSeen: '',
-        })))
-      }
-    }
-  }, [timeframe, usageStats])
-
-  useEffect(() => { loadData() }, [loadData])
   useEffect(() => {
-    refreshTimer.current = setInterval(loadData, 30_000)
-    return () => { if (refreshTimer.current) clearInterval(refreshTimer.current) }
+    void loadData()
+    const timer = setInterval(loadData, 30_000)
+    return () => {
+      clearInterval(timer)
+      pending.current?.abort()
+    }
   }, [loadData])
-  useEffect(() => { if (view === 'sessions') loadSessionCosts() }, [view, loadSessionCosts])
+
+  useEffect(() => () => exporting.current?.abort(), [])
 
   const exportData = async (format: 'json' | 'csv') => {
+    exporting.current?.abort()
+    const controller = new AbortController()
+    exporting.current = controller
+    const { signal } = controller
     setIsExporting(true)
     try {
-      const res = await apiFetch<Response>(`/api/tokens?action=export&timeframe=${timeframe}&format=${format}`, { raw: true })
+      const res = await apiFetch<Response>(`/api/tokens?action=export&timeframe=${timeframe}&format=${format}`, { raw: true, signal })
       if (!res.ok) throw new Error('Export failed')
       const blob = await res.blob()
+      if (signal.aborted) return
       const url = window.URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.style.display = 'none'; a.href = url
@@ -178,9 +187,9 @@ export function CostTrackerPanel() {
       document.body.appendChild(a); a.click()
       window.URL.revokeObjectURL(url); document.body.removeChild(a)
     } catch (err) {
-      log.error('Export failed:', err)
+      if (!signal.aborted) log.error('Export failed:', err)
     } finally {
-      setIsExporting(false)
+      if (!signal.aborted) setIsExporting(false)
     }
   }
 
@@ -233,7 +242,11 @@ export function CostTrackerPanel() {
         </div>
       </div>
 
-      {isLoading && !usageStats ? (
+      {error ? (
+        <div role="alert">
+          {t('title')} · {common('error')} <Button disabled={isLoading} onClick={loadData}>{common('retry')}</Button>
+        </div>
+      ) : !usageStats || usageStats.timeframe !== timeframe ? (
         <Loader variant="panel" label={t('loadingCostData')} />
       ) : view === 'overview' ? (
         <OverviewView
@@ -250,7 +263,9 @@ export function CostTrackerPanel() {
         />
       ) : view === 'sessions' ? (
         <SessionsView
-          sessionCosts={sessionCosts} sessions={sessions}
+          sessionOrder={usageStats.sessionOrder}
+          sessionCosts={Object.entries(usageStats.sessions).map(([sessionId, stats]) => ({ ...stats, sessionId }))}
+          sessions={sessions}
           sessionSort={sessionSort} setSessionSort={setSessionSort}
         />
       ) : (
@@ -654,30 +669,33 @@ function AgentsView({
 // ── Sessions View ──────────────────────────────────
 
 function SessionsView({
-  sessionCosts, sessions, sessionSort, setSessionSort,
+  sessionCosts, sessionOrder, sessions, sessionSort, setSessionSort,
 }: {
   sessionCosts: SessionCostEntry[]; sessions: any[]
-  sessionSort: 'cost' | 'tokens' | 'requests' | 'recent'
-  setSessionSort: (s: 'cost' | 'tokens' | 'requests' | 'recent') => void
+  sessionOrder?: string[]
+  sessionSort: SessionSort
+  setSessionSort: (s: SessionSort) => void
 }) {
   const t = useTranslations('costTracker')
+  // Older stats responses have no explicit order. Keep their original row order.
+  const rank = new Map(sessionSort === 'recent' && Array.isArray(sessionOrder)
+    ? sessionOrder.map((id, index) => [id, index] as const) : [])
   const sorted = [...sessionCosts].sort((a, b) => {
     switch (sessionSort) {
+      case 'recent': return (rank.get(a.sessionId) ?? rank.size) - (rank.get(b.sessionId) ?? rank.size)
       case 'cost': return b.totalCost - a.totalCost
       case 'tokens': return b.totalTokens - a.totalTokens
       case 'requests': return b.requestCount - a.requestCount
-      case 'recent': return (b.lastSeen || '').localeCompare(a.lastSeen || '')
-      default: return 0
     }
   })
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <span className="text-sm text-muted-foreground">{t('sortBy')}:</span>
-        {(['cost', 'tokens', 'requests', 'recent'] as const).map(s => (
-          <button key={s} onClick={() => setSessionSort(s)}
-            className={`px-2 py-1 text-xs rounded ${sessionSort === s ? 'bg-primary text-primary-foreground' : 'bg-secondary text-muted-foreground hover:text-foreground'}`}
+        {sessionSorts.map(s => (
+          <button key={s} aria-pressed={sessionSort === s} onClick={() => setSessionSort(s)}
+            className={`px-2 py-1 text-xs rounded-none min-h-11 sm:min-h-0 ${sessionSort === s ? 'bg-primary text-primary-foreground' : 'bg-secondary text-muted-foreground hover:text-foreground'}`}
           >{s.charAt(0).toUpperCase() + s.slice(1)}</button>
         ))}
       </div>
@@ -696,12 +714,11 @@ function SessionsView({
                 <div className="flex items-center justify-between mb-2">
                   <div className="min-w-0">
                     <div className="font-medium text-foreground truncate">
-                      {entry.sessionKey || sessionInfo?.key || entry.sessionId}
+                      {sessionInfo?.key || entry.sessionId}
                     </div>
                     <div className="text-xs text-muted-foreground flex items-center gap-2">
                       {sessionInfo?.active && <span className="inline-block w-1.5 h-1.5 rounded-full bg-green-500" />}
-                      <span>{sessionInfo?.active ? t('activeStatus') : t('inactiveStatus')}</span>
-                      {entry.model && <span>| {getModelDisplayName(entry.model)}</span>}
+                      {sessionInfo && <span>{sessionInfo.active ? t('activeStatus') : t('inactiveStatus')}</span>}
                       {sessionInfo?.kind && <span>| {sessionInfo.kind}</span>}
                     </div>
                   </div>
@@ -710,11 +727,9 @@ function SessionsView({
                     <div className="text-xs text-muted-foreground">{formatNumber(entry.totalTokens)} tokens</div>
                   </div>
                 </div>
-                <div className="grid grid-cols-4 gap-4 text-xs text-muted-foreground border-t border-border/50 pt-2 mt-2">
+                <div className="grid grid-cols-2 gap-4 text-xs text-muted-foreground border-t border-border/50 pt-2 mt-2">
                   <div><span className="font-medium text-foreground">{entry.requestCount}</span> {t('requests')}</div>
-                  <div><span className="font-medium text-foreground">{formatNumber(entry.inputTokens || 0)}</span> {t('inShort')}</div>
-                  <div><span className="font-medium text-foreground">{formatNumber(entry.outputTokens || 0)}</span> {t('outShort')}</div>
-                  <div>{entry.totalTokens > 0 ? <span className="font-medium text-foreground">{formatCost(entry.totalCost / entry.requestCount)}</span> : '-'} {t('avgPerReq')}</div>
+                  <div>{entry.requestCount > 0 ? <span className="font-medium text-foreground">{formatCost(entry.totalCost / entry.requestCount)}</span> : '-'} {t('avgPerReq')}</div>
                 </div>
               </div>
             )

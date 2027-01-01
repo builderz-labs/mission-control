@@ -300,6 +300,9 @@ export interface StandupReport {
 }
 
 export interface CurrentUser {
+  sessionRevision?: string
+  approved?: boolean
+  canManageExtensions?: boolean
   id: number
   username: string
   display_name: string
@@ -821,7 +824,17 @@ export const useMissionControl = create<MissionControlStore>()(
 
     // Auth
     currentUser: null,
-    setCurrentUser: (user) => set({ currentUser: user }),
+    setCurrentUser: (user) => set(({ currentUser }) => {
+      if (!currentUser || (user && currentUser.id === user.id &&
+          currentUser.tenant_id === user.tenant_id && currentUser.workspace_id === user.workspace_id)) {
+        return { currentUser: user }
+      }
+      // Clear chat selection atomically, before a new operator can request a transcript.
+      return {
+        currentUser: user, agents: [], conversations: [], activeConversation: null,
+        chatMessages: [], chatInput: '', isSendingMessage: false, splitPanes: [], sessionAttention: {},
+      }
+    }),
 
     // Tenant / Organization context
     activeTenant: (() => {

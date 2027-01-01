@@ -1,11 +1,14 @@
 'use client'
 
+import { DraftBook, useDraft } from './chat-drafts'
 import Image from 'next/image'
 import { useRef, useEffect, useState, useCallback } from 'react'
 import { useMissionControl, type ChatAttachment } from '@/store'
 import { Button } from '@/components/ui/button'
 
 interface ChatInputProps {
+  book: DraftBook
+  draftKey: string
   onSend: (content: string, attachments?: ChatAttachment[]) => void
   onAbort?: () => void
   disabled?: boolean
@@ -13,14 +16,32 @@ interface ChatInputProps {
   isGenerating?: boolean
 }
 
-export function ChatInput({ onSend, onAbort, disabled, agents = [], isGenerating }: ChatInputProps) {
-  const { chatInput, setChatInput, isSendingMessage } = useMissionControl()
+export function ChatInput({
+  book,
+  draftKey,
+  onSend,
+  onAbort,
+  disabled,
+  agents = [],
+  isGenerating,
+}: ChatInputProps) {
+  const { isSendingMessage } = useMissionControl()
+  const { text: chatInput, attachments, nonce } = useDraft(book, draftKey)
+  const setChatInput = (text: string) => book.update(draftKey, { text })
+  const setAttachments = useCallback(
+    (fn: (prev: ChatAttachment[]) => ChatAttachment[]) => {
+      const draft = book.get(draftKey)
+      if (!draft.nonce) book.update(draftKey, { attachments: fn(draft.attachments) })
+    },
+    [book, draftKey],
+  )
+  disabled = disabled || !!nonce
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [showMentions, setShowMentions] = useState(false)
   const [mentionFilter, setMentionFilter] = useState('')
   const [mentionIndex, setMentionIndex] = useState(0)
-  const [attachments, setAttachments] = useState<ChatAttachment[]>([])
+
   const [isDragOver, setIsDragOver] = useState(false)
 
   const filteredAgents = agents.filter(a =>
@@ -62,11 +83,11 @@ export function ChatInput({ onSend, onAbort, disabled, agents = [], isGenerating
       }
       reader.readAsDataURL(file)
     }
-  }, [])
+  }, [setAttachments])
 
   const removeAttachment = useCallback((index: number) => {
     setAttachments(prev => prev.filter((_, i) => i !== index))
-  }, [])
+  }, [setAttachments])
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
     e.preventDefault()
@@ -129,7 +150,7 @@ export function ChatInput({ onSend, onAbort, disabled, agents = [], isGenerating
       }
     }
 
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault()
       handleSend()
     }
@@ -179,8 +200,6 @@ export function ChatInput({ onSend, onAbort, disabled, agents = [], isGenerating
     const trimmed = chatInput.trim()
     if ((!trimmed && attachments.length === 0) || disabled || isSendingMessage) return
     onSend(trimmed, attachments.length > 0 ? attachments : undefined)
-    setChatInput('')
-    setAttachments([])
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto'
     }
@@ -300,7 +319,8 @@ export function ChatInput({ onSend, onAbort, disabled, agents = [], isGenerating
           placeholder={disabled ? 'Select a conversation...' : 'Message... (@ to mention, Enter to send)'}
           disabled={disabled || isSendingMessage}
           rows={1}
-          className="flex-1 resize-none bg-surface-1 rounded-lg px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/50 focus:outline-hidden focus:ring-1 focus:ring-primary/50 disabled:opacity-40 transition-all"
+          aria-label="Message"
+          className="min-w-0 flex-1 resize-none bg-surface-1 rounded-lg px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/50 focus:outline-hidden focus:ring-1 focus:ring-primary/50 disabled:opacity-40 transition-all"
         />
 
         {/* Stop / Send button */}

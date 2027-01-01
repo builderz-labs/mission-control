@@ -1,57 +1,45 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 async function loadConfigWithEnv(env: Record<string, string | undefined>) {
   vi.resetModules()
 
-  const original = {
-    MISSION_CONTROL_DATA_DIR: process.env.MISSION_CONTROL_DATA_DIR,
-    MISSION_CONTROL_BUILD_DATA_DIR: process.env.MISSION_CONTROL_BUILD_DATA_DIR,
-    MISSION_CONTROL_BUILD_DB_PATH: process.env.MISSION_CONTROL_BUILD_DB_PATH,
-    MISSION_CONTROL_BUILD_TOKENS_PATH: process.env.MISSION_CONTROL_BUILD_TOKENS_PATH,
-    MISSION_CONTROL_DB_PATH: process.env.MISSION_CONTROL_DB_PATH,
-    MISSION_CONTROL_TOKENS_PATH: process.env.MISSION_CONTROL_TOKENS_PATH,
-    NEXT_PHASE: process.env.NEXT_PHASE,
+  const original = Object.keys(env).map(key => [key, process.env[key]] as const)
+  function set(key: string, value: string | undefined) {
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
   }
 
-  for (const [key, value] of Object.entries(env)) {
-    if (value === undefined) {
-      delete process.env[key]
-    } else {
-      process.env[key] = value
-    }
+  try {
+    for (const [key, value] of Object.entries(env)) set(key, value)
+    return (await import('./config')).config
+  } finally {
+    for (const [key, value] of original) set(key, value)
   }
-
-  const mod = await import('./config')
-
-  if (original.MISSION_CONTROL_DATA_DIR === undefined) delete process.env.MISSION_CONTROL_DATA_DIR
-  else process.env.MISSION_CONTROL_DATA_DIR = original.MISSION_CONTROL_DATA_DIR
-
-  if (original.MISSION_CONTROL_BUILD_DATA_DIR === undefined) delete process.env.MISSION_CONTROL_BUILD_DATA_DIR
-  else process.env.MISSION_CONTROL_BUILD_DATA_DIR = original.MISSION_CONTROL_BUILD_DATA_DIR
-
-  if (original.MISSION_CONTROL_BUILD_DB_PATH === undefined) delete process.env.MISSION_CONTROL_BUILD_DB_PATH
-  else process.env.MISSION_CONTROL_BUILD_DB_PATH = original.MISSION_CONTROL_BUILD_DB_PATH
-
-  if (original.MISSION_CONTROL_BUILD_TOKENS_PATH === undefined) delete process.env.MISSION_CONTROL_BUILD_TOKENS_PATH
-  else process.env.MISSION_CONTROL_BUILD_TOKENS_PATH = original.MISSION_CONTROL_BUILD_TOKENS_PATH
-
-  if (original.MISSION_CONTROL_DB_PATH === undefined) delete process.env.MISSION_CONTROL_DB_PATH
-  else process.env.MISSION_CONTROL_DB_PATH = original.MISSION_CONTROL_DB_PATH
-
-  if (original.MISSION_CONTROL_TOKENS_PATH === undefined) delete process.env.MISSION_CONTROL_TOKENS_PATH
-  else process.env.MISSION_CONTROL_TOKENS_PATH = original.MISSION_CONTROL_TOKENS_PATH
-
-  if (original.NEXT_PHASE === undefined) delete process.env.NEXT_PHASE
-  else process.env.NEXT_PHASE = original.NEXT_PHASE
-
-  return mod.config
 }
 
 describe('config data paths', () => {
+  let scratch: string
   beforeEach(() => {
-    vi.resetModules()
+    scratch = mkdtempSync(path.join(os.tmpdir(), 'mc-config-'))
+    vi.spyOn(os, 'tmpdir').mockReturnValue(scratch)
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    rmSync(scratch, { recursive: true, force: true })
+  })
+
+  it('restores build overrides even when the config import fails', async () => {
+    const original = process.env.MISSION_CONTROL_BUILD_DATA_DIR
+    const blocked = path.join(scratch, 'file')
+    writeFileSync(blocked, '')
+    await expect(loadConfigWithEnv({
+      NEXT_PHASE: 'phase-production-build',
+      MISSION_CONTROL_BUILD_DATA_DIR: blocked,
+    })).rejects.toMatchObject({ code: 'EEXIST' })
+    expect(process.env.MISSION_CONTROL_BUILD_DATA_DIR).toBe(original)
   })
 
   it('derives db and token paths from MISSION_CONTROL_DATA_DIR', async () => {
@@ -82,20 +70,23 @@ describe('config data paths', () => {
     const config = await loadConfigWithEnv({
       NEXT_PHASE: 'phase-production-build',
       MISSION_CONTROL_DATA_DIR: '/tmp/runtime-data',
-      MISSION_CONTROL_BUILD_DATA_DIR: '/tmp/build-scratch',
+      MISSION_CONTROL_BUILD_DATA_DIR: path.join(scratch, 'build-scratch'),
+      MISSION_CONTROL_BUILD_DB_PATH: undefined,
+      MISSION_CONTROL_BUILD_TOKENS_PATH: undefined,
       MISSION_CONTROL_DB_PATH: undefined,
       MISSION_CONTROL_TOKENS_PATH: undefined,
     })
 
-    expect(config.dataDir).toMatch(/^\/tmp\/build-scratch\/worker-[^/]+$/)
-    expect(config.dbPath).toMatch(/^\/tmp\/build-scratch\/worker-[^/]+\/mission-control\.db$/)
-    expect(config.tokensPath).toMatch(/^\/tmp\/build-scratch\/worker-[^/]+\/mission-control-tokens\.json$/)
+    expect(path.dirname(config.dataDir)).toBe(path.join(scratch, 'build-scratch'))
+    expect(path.basename(config.dataDir)).toMatch(/^worker-[^/]+$/)
+    expect(config.dbPath).toBe(path.join(config.dataDir, 'mission-control.db'))
+    expect(config.tokensPath).toBe(path.join(config.dataDir, 'mission-control-tokens.json'))
   })
 
   it('allocates a distinct private scratch directory for each build worker', async () => {
     const env = {
       NEXT_PHASE: 'phase-production-build',
-      MISSION_CONTROL_BUILD_DATA_DIR: '/tmp/build-scratch',
+      MISSION_CONTROL_BUILD_DATA_DIR: path.join(scratch, 'build-scratch'),
       MISSION_CONTROL_BUILD_DB_PATH: undefined,
       MISSION_CONTROL_BUILD_TOKENS_PATH: undefined,
     }
@@ -110,6 +101,7 @@ describe('config data paths', () => {
     const config = await loadConfigWithEnv({
       NEXT_PHASE: 'phase-production-build',
       MISSION_CONTROL_DATA_DIR: '/tmp/runtime-data',
+      MISSION_CONTROL_BUILD_DATA_DIR: undefined,
       MISSION_CONTROL_DB_PATH: '/tmp/runtime.db',
       MISSION_CONTROL_TOKENS_PATH: '/tmp/runtime-tokens.json',
       MISSION_CONTROL_BUILD_DB_PATH: '/tmp/build.db',

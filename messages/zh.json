@@ -43,6 +43,10 @@
     "loginFailed": "登录失败",
     "enterUsername": "输入用户名",
     "enterPassword": "输入密码",
+    "installApp": "安装 Mission Control",
+    "installHelp": "如何安装 Mission Control",
+    "installIos": "在 Safari 中打开本页，轻点“分享”，选择“添加到主屏幕”，再轻点“添加”。",
+    "installBrowser": "在浏览器菜单中查找“安装应用”或“添加到主屏幕”。如果没有这些选项，请尝试其他浏览器。",
     "orchestrationTagline": "OpenClaw 智能体编排",
     "accessRequestSubmitted": "访问请求已提交",
     "accessRequestDescription": "您的请求已发送给管理员审核。审核通过后即可登录。",
@@ -78,6 +82,9 @@
     "advancedSettings": "高级设置"
   },
   "nav": {
+    "missions": "任务计划",
+    "performance": "性能",
+    "runtimes": "运行环境",
     "overview": "概览",
     "agents": "智能体",
     "tasks": "任务",
@@ -173,6 +180,7 @@
     "jumpToSearch": "跳转到页面、任务、智能体...",
     "searchPlaceholder": "搜索任务、智能体、活动，或输入页面命令...",
     "searching": "搜索中...",
+    "searchUnavailable": "暂时无法搜索记录。",
     "noResults": "未找到结果",
     "typeToSearch": "输入以搜索实体或快速跳转页面",
     "gatewayConnection": "网关连接",

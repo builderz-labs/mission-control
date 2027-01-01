@@ -100,9 +100,10 @@ function PageLoader({ steps }: { steps?: InitStep[] }) {
 
   return (
     <div
-      className="flex items-center justify-center min-h-screen bg-background void-bg"
+      role="status"
+      className="flex items-center justify-center min-h-dvh text-center bg-background"
     >
-      <div className="flex flex-col items-center gap-8 w-64">
+      <div className="flex flex-col items-center gap-8 w-64 max-w-full px-3">
         {/* Animated logo sequence: OpenClaw + Claude converge → morph into MC mark */}
         <div className="relative flex items-center justify-center h-28 w-full">
           {/* Ambient glow */}
@@ -155,7 +156,7 @@ function PageLoader({ steps }: { steps?: InitStep[] }) {
           <h1 className="font-mono text-sm tracking-[0.2em] uppercase text-foreground font-medium">
             {t('missionControl')}
           </h1>
-          <p className="text-2xs text-muted-foreground/60">
+          <p className="text-2xs text-muted-foreground">
             {t('agentOrchestration')}
           </p>
         </div>
@@ -177,7 +178,7 @@ function PageLoader({ steps }: { steps?: InitStep[] }) {
             </div>
 
             {/* Active step label — only shows the current step being loaded */}
-            <div className="h-5 flex items-center justify-center">
+            <div className="min-h-5 flex items-center justify-center">
               {activeStep ? (
                 <div
                   key={activeStep.key}
@@ -207,7 +208,7 @@ function PageLoader({ steps }: { steps?: InitStep[] }) {
         )}
 
         {/* Version */}
-        <span className="text-2xs font-mono text-muted-foreground/30">
+        <span className="text-2xs font-mono text-muted-foreground">
           v{APP_VERSION}
         </span>
       </div>
@@ -216,13 +217,15 @@ function PageLoader({ steps }: { steps?: InitStep[] }) {
 }
 
 export function Loader({ variant = 'panel', label, steps }: LoaderProps) {
+  const t = useTranslations('common')
   if (variant === 'page') {
     return <PageLoader steps={steps} />
   }
 
   if (variant === 'inline') {
     return (
-      <div className="flex items-center gap-2">
+      <div role="status" className="flex items-center gap-2">
+        {!label && <span className="sr-only">{t('loading')}</span>}
         <LoaderDots size="sm" />
         {label && <span className="text-sm text-muted-foreground">{label}</span>}
       </div>
@@ -231,10 +234,10 @@ export function Loader({ variant = 'panel', label, steps }: LoaderProps) {
 
   // panel (default)
   return (
-    <div className="flex items-center justify-center py-12">
+    <div role="status" className="flex items-center justify-center py-12">
       <div className="flex flex-col items-center gap-3">
         <LoaderDots />
-        {label && <span className="text-sm text-muted-foreground">{label}</span>}
+        <span className="text-sm text-muted-foreground">{label || t('loading')}</span>
       </div>
     </div>
   )

@@ -49,7 +49,6 @@ interface FleetRow {
   cost: number | null
   color: string
   sparkColor: string
-  onClick?: () => void
 }
 
 export function FleetStatusWidget({ data }: { data: DashboardData }) {
@@ -82,7 +81,6 @@ export function FleetStatusWidget({ data }: { data: DashboardData }) {
           cost: claudeStats?.total_estimated_cost ?? null,
           color: 'text-blue-400',
           sparkColor: '#60a5fa',
-          onClick: () => navigateToPanel('sessions'),
         },
         {
           name: 'Codex',
@@ -92,7 +90,6 @@ export function FleetStatusWidget({ data }: { data: DashboardData }) {
           cost: null,
           color: 'text-green-400',
           sparkColor: '#4ade80',
-          onClick: () => navigateToPanel('sessions'),
         },
         {
           name: 'Hermes',
@@ -102,7 +99,6 @@ export function FleetStatusWidget({ data }: { data: DashboardData }) {
           cost: null,
           color: 'text-purple-400',
           sparkColor: '#c084fc',
-          onClick: () => navigateToPanel('sessions'),
         },
       ]
     : [
@@ -114,7 +110,6 @@ export function FleetStatusWidget({ data }: { data: DashboardData }) {
           cost: null,
           color: 'text-emerald-400',
           sparkColor: '#34d399',
-          onClick: () => navigateToPanel('agents'),
         },
       ]
 
@@ -136,7 +131,11 @@ export function FleetStatusWidget({ data }: { data: DashboardData }) {
   return (
     <div className="panel">
       <div className="panel-header">
-        <h3 className="text-sm font-semibold">Fleet Status</h3>
+        <h3 className="text-sm font-semibold">Fleet</h3>
+        <button type="button" className="min-h-11 text-sm underline focus-visible:outline-2"
+          onClick={() => navigateToPanel(isLocal ? 'sessions' : 'agents')}>
+          {isLocal ? 'Sessions' : 'Agents'}
+        </button>
       </div>
       <div className="divide-y divide-border/30">
         {rows.map((row) => {
@@ -144,13 +143,7 @@ export function FleetStatusWidget({ data }: { data: DashboardData }) {
           const isGateway = row.name === 'Gateway'
 
           return (
-            <div
-              key={row.name}
-              onClick={row.onClick}
-              className={`px-4 py-3 flex items-center gap-4 ${
-                row.onClick ? 'cursor-pointer hover:bg-secondary/30 transition-smooth' : ''
-              }`}
-            >
+            <div key={row.name} className="flex flex-wrap items-center gap-2 px-3 py-2">
               {/* Name */}
               <span className={`text-xs font-semibold w-16 shrink-0 ${row.color}`}>
                 {row.name}
@@ -166,7 +159,7 @@ export function FleetStatusWidget({ data }: { data: DashboardData }) {
                 ) : isLoading ? (
                   '...'
                 ) : (
-                  <>{row.active} active</>
+                  <>{row.active} {isGateway ? 'online' : 'active'}</>
                 )}
               </span>
 

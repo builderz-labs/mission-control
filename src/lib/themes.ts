@@ -7,7 +7,7 @@ export interface ThemeMeta {
 }
 
 export const THEMES: ThemeMeta[] = [
-  { id: 'void', label: 'Void', group: 'dark', swatch: '#22D3EE', background: 'void-bg' },
+  { id: 'void', label: 'Void', group: 'dark', swatch: '#B9E99F' },
   { id: 'midnight-blue', label: 'Midnight Blue', group: 'dark', swatch: '#3B82F6' },
   { id: 'synthwave', label: 'Synthwave', group: 'dark', swatch: '#F472B6', background: 'synthwave-bg' },
   { id: 'solarized-dark', label: 'Solarized Dark', group: 'dark', swatch: '#B58900' },

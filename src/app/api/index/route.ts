@@ -44,6 +44,7 @@ const endpoints: Endpoint[] = [
   { path: '/api/agents/message', methods: ['POST'], description: 'Send message to agent', tag: 'Agents', auth: 'operator' },
 
   // ── Chat ──────────────────────────────────────────
+  { path: '/api/chat/threads', methods: ['GET', 'POST'], description: 'Read or update member-scoped conversations', tag: 'Chat', auth: 'operator' },
   { path: '/api/chat/messages', methods: ['GET', 'POST'], description: 'Chat messages — list, send', tag: 'Chat', auth: 'viewer/operator' },
   { path: '/api/chat/messages/:id', methods: ['PATCH'], description: 'Mark chat message read', tag: 'Chat', auth: 'operator' },
   { path: '/api/chat/conversations', methods: ['GET'], description: 'List conversations', tag: 'Chat', auth: 'viewer' },
