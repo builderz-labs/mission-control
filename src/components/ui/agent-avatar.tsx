@@ -29,8 +29,8 @@ function getAvatarColors(name: string): { backgroundColor: string; color: string
   const hash = hashString((name ?? '').toLowerCase())
   const hue = hash % 360
   return {
-    backgroundColor: `hsl(${hue} 70% 38%)`,
-    color: 'hsl(0 0% 98%)',
+    backgroundColor: `color-mix(in srgb, hsl(${hue} 65% 50%) 14%, hsl(var(--secondary)))`,
+    color: 'hsl(var(--foreground))',
   }
 }
 
@@ -47,7 +47,7 @@ export function AgentAvatar({ name, size = 'sm', className = '' }: AgentAvatarPr
 
   return (
     <div
-      className={`rounded-full flex items-center justify-center font-semibold shrink-0 ${sizeClasses[size]} ${className}`}
+      className={`rounded-md font-mono flex items-center justify-center font-semibold shrink-0 ${sizeClasses[size]} ${className}`}
       style={colors}
       title={safeName}
       aria-label={safeName || 'Agent'}

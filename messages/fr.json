@@ -173,6 +173,7 @@
     "jumpToSearch": "Aller à une page, tâche, agent...",
     "searchPlaceholder": "Rechercher des tâches, agents, activité ou saisir une commande de page...",
     "searching": "Recherche...",
+    "searchUnavailable": "La recherche de données est indisponible.",
     "noResults": "Aucun résultat trouvé",
     "typeToSearch": "Tapez pour rechercher des entités ou accéder instantanément aux pages",
     "gatewayConnection": "Connexion à la passerelle",

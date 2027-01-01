@@ -423,11 +423,11 @@
 
 @utility panel {
   /* Panel styles */
-  @apply bg-card border border-border rounded-lg;
+  @apply bg-card rounded-md;
 }
 
 @utility panel-header {
-  @apply px-4 py-3 border-b border-border flex items-center justify-between;
+  @apply px-4 py-3 border-b border-border/70 flex flex-wrap gap-2 items-center justify-between;
 }
 
 @utility panel-body {
@@ -542,7 +542,7 @@
     --secondary: 240 4.8% 95.9%;
     --secondary-foreground: 240 5.9% 10%;
     --muted: 240 4.8% 95.9%;
-    --muted-foreground: 240 3.8% 46.1%;
+    --muted-foreground: 240 3.8% 39%;
     --accent: 240 4.8% 95.9%;
     --accent-foreground: 240 5.9% 10%;
     --destructive: 0 84.2% 60.2%;
@@ -587,7 +587,7 @@
     --secondary: 220 25% 11%;
     --secondary-foreground: 210 20% 92%;
     --muted: 220 20% 14%;
-    --muted-foreground: 220 15% 50%;
+    --muted-foreground: 220 15% 68%;
     --accent: 220 20% 14%;
     --accent-foreground: 210 20% 92%;
     --destructive: 0 72% 51%;
@@ -647,14 +647,6 @@
 
   ::-webkit-scrollbar-thumb:hover {
     @apply bg-muted-foreground;
-  }
-
-  /* Modern button defaults — enhances ALL raw <button> elements */
-  button:focus-visible {
-    outline: none;
-    box-shadow:
-      0 0 0 2px hsl(var(--background)),
-      0 0 0 4px hsl(var(--ring));
   }
 }
 
@@ -747,7 +739,7 @@
   --secondary: 222 30% 12%;
   --secondary-foreground: 213 20% 92%;
   --muted: 222 25% 15%;
-  --muted-foreground: 215 15% 50%;
+  --muted-foreground: 215 15% 70%;
   --accent: 222 25% 15%;
   --accent-foreground: 213 20% 92%;
   --destructive: 0 72% 51%;
@@ -784,7 +776,7 @@
   --secondary: 270 25% 13%;
   --secondary-foreground: 300 10% 92%;
   --muted: 270 20% 16%;
-  --muted-foreground: 280 15% 50%;
+  --muted-foreground: 280 15% 69%;
   --accent: 270 20% 16%;
   --accent-foreground: 300 10% 92%;
   --destructive: 0 72% 51%;
@@ -821,7 +813,7 @@
   --secondary: 194 50% 12%;
   --secondary-foreground: 44 10% 80%;
   --muted: 194 35% 15%;
-  --muted-foreground: 195 20% 45%;
+  --muted-foreground: 195 20% 67%;
   --accent: 194 35% 15%;
   --accent-foreground: 44 10% 80%;
   --destructive: 1 71% 52%;
@@ -858,7 +850,7 @@
   --secondary: 240 18% 19%;
   --secondary-foreground: 227 68% 88%;
   --muted: 240 15% 22%;
-  --muted-foreground: 228 24% 55%;
+  --muted-foreground: 228 24% 75%;
   --accent: 240 15% 22%;
   --accent-foreground: 227 68% 88%;
   --destructive: 347 87% 68%;
@@ -895,7 +887,7 @@
   --secondary: 232 12% 24%;
   --secondary-foreground: 60 30% 96%;
   --muted: 232 10% 28%;
-  --muted-foreground: 228 8% 55%;
+  --muted-foreground: 228 8% 74%;
   --accent: 232 10% 28%;
   --accent-foreground: 60 30% 96%;
   --destructive: 0 100% 67%;
@@ -932,7 +924,7 @@
   --secondary: 220 14% 24%;
   --secondary-foreground: 219 28% 88%;
   --muted: 220 12% 28%;
-  --muted-foreground: 219 15% 52%;
+  --muted-foreground: 219 15% 74%;
   --accent: 220 12% 28%;
   --accent-foreground: 219 28% 88%;
   --destructive: 354 42% 56%;
@@ -969,7 +961,7 @@
   --secondary: 0 0% 10%;
   --secondary-foreground: 0 0% 93%;
   --muted: 0 0% 15%;
-  --muted-foreground: 0 0% 53%;
+  --muted-foreground: 0 0% 68%;
   --accent: 0 0% 15%;
   --accent-foreground: 0 0% 93%;
   --destructive: 0 100% 45%;
@@ -1006,7 +998,7 @@
   --secondary: 120 10% 10%;
   --secondary-foreground: 120 80% 55%;
   --muted: 120 8% 13%;
-  --muted-foreground: 120 30% 35%;
+  --muted-foreground: 120 30% 59%;
   --accent: 120 8% 13%;
   --accent-foreground: 120 80% 55%;
   --destructive: 0 80% 45%;
@@ -1043,7 +1035,7 @@
   --secondary: 40 25% 88%;
   --secondary-foreground: 30 10% 15%;
   --muted: 40 20% 88%;
-  --muted-foreground: 30 10% 45%;
+  --muted-foreground: 30 10% 35%;
   --accent: 40 20% 88%;
   --accent-foreground: 30 10% 15%;
   --destructive: 0 72% 45%;
@@ -1314,4 +1306,105 @@
     repeating-linear-gradient(0deg, hsl(120 100% 50% / 0.03) 0px, transparent 1px, transparent 20px),
     repeating-linear-gradient(90deg, transparent 0px, transparent 19px, hsl(120 100% 50% / 0.02) 20px);
   background-size: 100% 100%, 20px 20px, 20px 20px;
+}
+
+/* Flatten standard field frames. Keep validation colors and specialty controls intact. */
+:is(input:not([type]), input:is([type="text"], [type="email"], [type="password"], [type="number"], [type="url"], [type="search"], [type="tel"], [type="date"], [type="time"], [type="datetime-local"]), textarea, select).border-border:not([aria-invalid="true"], :user-invalid) {
+  border-color: transparent;
+  background-color: hsl(var(--secondary));
+}
+
+.dark select {
+  color-scheme: dark;
+}
+
+/* Inset outlines stay visible against scroll boundaries and adjacent rows. */
+:is(button, a, input, select, textarea, [tabindex], [contenteditable]):focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: -2px;
+}
+
+[data-slot="button"]:focus-visible {
+  box-shadow: inset 0 0 0 4px hsl(var(--background));
+}
+
+@media (pointer: coarse) {
+  :is(header[role="banner"], nav, [role="menu"], dialog) button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+@media (forced-colors: active) {
+  :is(button, a, input, select, textarea, [tabindex], [contenteditable]):focus-visible {
+    outline: 2px solid Highlight !important;
+  }
+  input, select, textarea {
+    border: 1px solid ButtonText !important;
+  }
+}
+
+/* Keep the panel and local-mode dismissal reachable with enlarged text. */
+@media (max-width: 48rem) {
+  .local-mode-banner {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 8px;
+    margin: 8px 8px 0;
+    padding: 8px 12px;
+    max-height: 28dvh;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+  }
+
+  .local-mode-banner > span {
+    display: none;
+  }
+
+  .local-mode-banner > button {
+    min-height: 44px;
+    min-width: 44px;
+    height: auto;
+    white-space: normal;
+  }
+
+  .local-mode-banner > button:first-of-type {
+    grid-column: 1;
+    justify-self: start;
+  }
+
+  .local-mode-banner > button:last-of-type {
+    grid-column: 2;
+    grid-row: 1;
+    position: sticky;
+    top: 0;
+  }
+}
+
+/* Each mark owns the segment to the next operation, including wrapped rows. */
+.mc-operation > .mc-operation-mark {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  align-self: stretch;
+}
+
+.mc-operation:has(+ .mc-operation) > .mc-operation-mark::after {
+  content: "";
+  flex: 1;
+  width: 1px;
+  min-height: 0.5rem;
+  margin-block: 0.2rem -0.3rem;
+  background: hsl(var(--muted-foreground) / 0.42);
+}
+
+nav[aria-label="Main navigation"] button[aria-current="page"] {
+  box-shadow: inset 3px 0 hsl(var(--primary));
+}
+
+@media (max-width: 47.999rem) {
+  nav[aria-label="Main navigation"] button[aria-current="page"] {
+    box-shadow: inset 0 3px hsl(var(--primary));
+  }
 }

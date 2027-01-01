@@ -173,6 +173,7 @@
     "jumpToSearch": "跳轉到頁面、任務、代理...",
     "searchPlaceholder": "搜尋任務、代理、活動，或輸入頁面命令...",
     "searching": "搜尋中...",
+    "searchUnavailable": "暫時無法搜尋記錄。",
     "noResults": "未找到結果",
     "typeToSearch": "輸入以搜尋實體或快速跳轉頁面",
     "gatewayConnection": "閘道器連線",

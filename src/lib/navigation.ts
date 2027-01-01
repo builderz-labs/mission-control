@@ -38,11 +38,19 @@ export function useNavigateToPanel() {
     }
   }, [pathname, router])
 
-  return useCallback((panel: string) => {
-    const href = panelHref(panel)
-    if (href === pathname) return
-    safePrefetch(router, href)
-    startNavigationTiming(pathname, href)
+  return useCallback((panel: string, revealId?: number) => {
+    const path = panelHref(panel)
+    const parameter = panel === 'tasks' ? 'taskId' : panel === 'agents' ? 'agentId' : null
+    const current = path === pathname
+    const params = new URLSearchParams(current ? window.location.search : '')
+    if (parameter) {
+      if (revealId && Number.isSafeInteger(revealId) && revealId > 0) params.set(parameter, String(revealId))
+      else params.delete(parameter)
+    }
+    const href = params.size ? `${path}?${params}` : path
+    if (current && href === pathname + window.location.search) return
+    safePrefetch(router, path)
+    startNavigationTiming(pathname, path)
     setActiveTab(panel === 'sessions' ? 'chat' : panel)
     if (panel === 'chat' || panel === 'sessions') {
       setChatPanelOpen(false)

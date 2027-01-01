@@ -21,7 +21,7 @@ function ErrorFallback({ error, onRetry }: { error: Error | null; onRetry: () =>
   const t = useTranslations('errorBoundary')
   const tc = useTranslations('common')
   return (
-    <div className="flex flex-col items-center justify-center h-full min-h-[200px] p-8 text-center">
+    <div className="flex flex-col items-center justify-center min-h-[200px] px-4 py-8 text-center wrap-anywhere">
       <div className="w-12 h-12 rounded-full bg-destructive/10 flex items-center justify-center mb-4">
         <svg className="w-6 h-6 text-destructive" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
           <circle cx="12" cy="12" r="10" />
@@ -30,12 +30,12 @@ function ErrorFallback({ error, onRetry }: { error: Error | null; onRetry: () =>
         </svg>
       </div>
       <h3 className="text-lg font-semibold text-foreground mb-2">{t('somethingWentWrong')}</h3>
-      <p className="text-sm text-muted-foreground mb-4 max-w-md">
+      <p role="alert" className="text-sm text-muted-foreground mb-4 max-w-md">
         {error?.message || t('unexpectedError')}
       </p>
       <Button
         onClick={onRetry}
-        className="rounded-lg"
+        className="min-h-11 h-auto py-2 whitespace-normal"
       >
         {tc('tryAgain')}
       </Button>

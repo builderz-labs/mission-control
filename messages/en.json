@@ -173,6 +173,7 @@
     "jumpToSearch": "Jump to page, task, agent...",
     "searchPlaceholder": "Search tasks, agents, activity, or type a page command...",
     "searching": "Searching...",
+    "searchUnavailable": "Record search is unavailable.",
     "noResults": "No results found",
     "typeToSearch": "Type to search entities or jump pages instantly",
     "gatewayConnection": "Gateway Connection",

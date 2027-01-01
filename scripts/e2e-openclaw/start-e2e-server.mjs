@@ -216,6 +216,30 @@ const baseEnv = {
   E2E_GATEWAY_EXPECTED: mode === 'gateway' ? '1' : '0',
 }
 
+const buildIdPath = path.join(repoRoot, '.next', 'BUILD_ID')
+
+if (!fs.existsSync(buildIdPath)) {
+  await runBlocking('pnpm', ['build'])
+}
+
+const standaloneServerPath = findStandaloneServer(repoRoot)
+
+if (standaloneServerPath) {
+  // Next leaves browser assets outside the standalone server. Without its
+  // chunks the shell stays on the server-rendered loader and never hydrates.
+  const serverRoot = path.dirname(standaloneServerPath)
+  const serverBuildId = path.join(serverRoot, '.next', 'BUILD_ID')
+  if (fs.readFileSync(serverBuildId, 'utf8') !== fs.readFileSync(buildIdPath, 'utf8')) {
+    throw new Error('Standalone server and browser assets belong to different builds')
+  }
+  for (const dir of [path.join('.next', 'static'), 'public']) {
+    const target = path.join(serverRoot, dir)
+    // Replace stale copies and unlink any old asset symlink before copying.
+    fs.rmSync(target, { recursive: true, force: true })
+    fs.cpSync(path.join(repoRoot, dir), target, { recursive: true })
+  }
+}
+
 const children = []
 let app = null
 
@@ -240,14 +264,6 @@ if (mode === 'gateway') {
   })
   children.push(gw)
 }
-
-const buildIdPath = path.join(repoRoot, '.next', 'BUILD_ID')
-
-if (!fs.existsSync(buildIdPath)) {
-  await runBlocking('pnpm', ['build'])
-}
-
-const standaloneServerPath = findStandaloneServer(repoRoot)
 
 app = standaloneServerPath && fs.existsSync(standaloneServerPath)
   ? spawn('node', [standaloneServerPath], {

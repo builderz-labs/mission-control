@@ -173,6 +173,7 @@
     "jumpToSearch": "Zu Seite, Aufgabe, Agent springen...",
     "searchPlaceholder": "Aufgaben, Agenten, Aktivität suchen oder Seitenbefehl eingeben...",
     "searching": "Suche...",
+    "searchUnavailable": "Die Suche nach Einträgen ist nicht verfügbar.",
     "noResults": "Keine Ergebnisse gefunden",
     "typeToSearch": "Tippen Sie, um Entitäten zu suchen oder sofort zu Seiten zu springen",
     "gatewayConnection": "Gateway-Verbindung",
