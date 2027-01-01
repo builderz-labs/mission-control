@@ -373,6 +373,7 @@ export async function POST(request: NextRequest) {
  * PUT /api/tasks - Update multiple tasks (for drag-and-drop status changes)
  */
 export async function PUT(request: NextRequest) {
+  const holdDenied = 'Agent keys may not resume tasks awaiting the owner.'
   const auth = requireRole(request, 'operator');
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
@@ -419,6 +420,9 @@ export async function PUT(request: NextRequest) {
       for (const task of tasksToUpdate) {
         const oldTask = db.prepare('SELECT * FROM tasks WHERE id = ? AND workspace_id = ?').get(task.id, workspaceId) as Task;
         if (!oldTask) continue;
+        if (oldTask.status === 'awaiting_owner' && task.status !== 'awaiting_owner' && isConfinedAgent(auth.user)) {
+          throw new Error(holdDenied)
+        }
         updatedTasks.push(task)
 
         if (task.status === 'done' && !hasAegisApproval(db, task.id, workspaceId)) {
@@ -468,7 +472,7 @@ export async function PUT(request: NextRequest) {
   } catch (error) {
     logger.error({ err: error }, 'PUT /api/tasks error');
     const message = error instanceof Error ? error.message : 'Failed to update tasks'
-    if (message.includes('Aegis approval required')) {
+    if (message.includes('Aegis approval required') || message === holdDenied) {
       return NextResponse.json({ error: message }, { status: 403 });
     }
     return NextResponse.json({ error: 'Failed to update tasks' }, { status: 500 });

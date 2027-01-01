@@ -12,7 +12,7 @@ import { reconcileDeferredTaskCompletions } from '@/lib/task-dispatch';
 import { syncTaskOutbound } from '@/lib/github-sync-engine';
 import { removeTaskFromGnap } from '@/lib/gnap-sync';
 import { config } from '@/lib/config';
-import { requireAgentTaskAccess, requireWorkspaceId } from '@/lib/enforcement/workspace-scope';
+import { denyConfinedAgent, requireAgentTaskAccess, requireWorkspaceId } from '@/lib/enforcement/workspace-scope';
 
 function formatTicketRef(prefix?: string | null, num?: number | null): string | undefined {
   if (!prefix || typeof num !== 'number' || !Number.isFinite(num) || num <= 0) return undefined
@@ -159,9 +159,21 @@ export async function PUT(
     if (metadataDeny) return metadataDeny
     const reassignDeny = denyDispatchTaskReassignment(auth.user, assigned_to, currentTask)
     if (reassignDeny) return reassignDeny
+    if (currentTask.status === 'awaiting_owner' && requestedStatus && requestedStatus !== 'awaiting_owner') {
+      const deny = denyConfinedAgent(auth.user, 'resume tasks awaiting the owner')
+      if (deny) return deny
+    }
+    if (body.retry) {
+      if (Object.keys(body).length !== 1) {
+        return NextResponse.json({ error: 'Retry cannot be combined with task edits.' }, { status: 400 });
+      }
+      if (currentTask.status !== 'failed' || !currentTask.assigned_to?.trim()) {
+        return NextResponse.json({ error: 'Only failed tasks with an assignee can be retried.' }, { status: 409 });
+      }
+    }
     const normalizedStatus = normalizeTaskUpdateStatus({
       currentStatus: currentTask.status,
-      requestedStatus,
+      requestedStatus: body.retry ? 'assigned' : requestedStatus,
       assignedTo: assigned_to,
       assignedToProvided: assigned_to !== undefined,
     })
@@ -256,6 +268,9 @@ export async function PUT(
       fieldsToUpdate.push('outcome = ?');
       updateParams.push(outcome);
     }
+    if (body.retry) {
+      fieldsToUpdate.push('dispatch_attempts = 0', 'error_message = NULL');
+    }
     if (error_message !== undefined) {
       fieldsToUpdate.push('error_message = ?');
       updateParams.push(error_message);
@@ -307,9 +322,13 @@ export async function PUT(
       UPDATE tasks 
       SET ${fieldsToUpdate.join(', ')}
       WHERE id = ? AND workspace_id = ?
+      ${body.retry ? "AND status = 'failed' AND assigned_to = ?" : ''}
     `);
-    
-    stmt.run(...updateParams);
+    if (body.retry) updateParams.push(currentTask.assigned_to);
+    const result = stmt.run(...updateParams);
+    if (body.retry && !result.changes) {
+      return NextResponse.json({ error: 'Task changed before retry. Refresh and try again.' }, { status: 409 });
+    }
     
     // Track changes and log activities
     const changes: string[] = [];

@@ -1202,7 +1202,7 @@ export function TaskBoardPanel() {
 }
 
 // Task Detail Modal Component (placeholder - would be implemented separately)
-function TaskDetailModal({
+export function TaskDetailModal({
   task,
   agents,
   projects,
@@ -1235,6 +1235,8 @@ function TaskDetailModal({
   const [reviews, setReviews] = useState<any[]>([])
   const [reviewStatus, setReviewStatus] = useState<'approved' | 'rejected'>('approved')
   const [reviewNotes, setReviewNotes] = useState('')
+  const [retrying, setRetrying] = useState(false)
+  const [retryError, setRetryError] = useState<string | null>(null)
   const [reviewError, setReviewError] = useState<string | null>(null)
   const mentionTargets = useMentionTargets()
   const [activeTab, setActiveTab] = useState<'details' | 'comments' | 'quality' | 'session'>('details')
@@ -1513,6 +1515,12 @@ function TaskDetailModal({
           )}
         </div>
 
+        {task.status === 'awaiting_owner' && task.error_message && (
+          <p className="mx-6 mb-2 p-3 rounded-lg bg-orange-500/10 text-sm text-orange-400 whitespace-pre-wrap wrap-break-word">
+            {task.error_message}
+          </p>
+        )}
+
         {/* Failed task: error message + retry button */}
         {task.status === 'failed' && (
           <div className="mx-6 mb-2 p-3 rounded-lg border border-red-500/20 bg-red-500/5 space-y-2">
@@ -1522,18 +1530,24 @@ function TaskDetailModal({
             {task.dispatch_attempts != null && task.dispatch_attempts > 0 && (
               <p className="text-2xs text-muted-foreground">Dispatch attempts: {task.dispatch_attempts}</p>
             )}
+            {retryError && <p role="alert" className="text-xs text-red-400">{retryError}</p>}
             <button
+              disabled={retrying}
               onClick={async () => {
+                setRetrying(true)
+                setRetryError(null)
                 try {
-                  // raw:true preserves the `if (res.ok) onClose()` gate so a 400/422
-                  // does not incorrectly close the modal.
-                  const res = await apiFetch<Response>(`/api/tasks/${task.id}`, {
+                  await apiFetch(`/api/tasks/${task.id}`, {
                     method: 'PUT',
-                    raw: true,
-                    body: JSON.stringify({ status: 'assigned', dispatch_attempts: 0, error_message: null }),
+                    body: JSON.stringify({ retry: true }),
                   })
-                  if (res.ok) onClose()
-                } catch { /* ignore */ }
+                  onUpdate()
+                  onClose()
+                } catch (error) {
+                  setRetryError(error instanceof Error ? error.message : 'Failed to retry task')
+                } finally {
+                  setRetrying(false)
+                }
               }}
               className="text-xs px-3 py-1.5 rounded bg-blue-500/20 text-blue-400 hover:bg-blue-500/30 border border-blue-500/30 transition-colors"
             >

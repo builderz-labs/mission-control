@@ -5686,6 +5686,9 @@
         "responses": {
           "200": {
             "description": "Review submitted"
+          },
+          "409": {
+            "description": "The task is awaiting its owner and must be resumed before review"
           }
         }
       }
@@ -7851,6 +7854,11 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "retry": {
+                    "type": "boolean",
+                    "enum": [true],
+                    "description": "Send alone to requeue a failed task with an assignee, reset dispatch attempts and clear its error."
+                  },
                   "title": {
                     "type": "string"
                   },
@@ -7910,6 +7918,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "The task is no longer eligible for retry"
           },
           "429": {
             "$ref": "#/components/responses/RateLimited"

@@ -82,6 +82,7 @@ export const createTaskSchema = z.object({
 
 // Every field optional, NO defaults — see comment above on `taskFields`.
 export const updateTaskSchema = z.object({
+  retry: z.literal(true).optional(),
   title: taskFields.title.optional(),
   description: taskFields.description.optional(),
   status: taskFields.status.optional(),

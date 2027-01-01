@@ -72,20 +72,15 @@ vi.mock('../db', () => ({
       if (sql.includes('FROM gateways') && sql.includes('COUNT(*)')) {
         return { get: () => ({ c: 1 }) }
       }
-      // Matches both the plain status update and the atomic claim variant
-      // (UPDATE ... WHERE id = ? AND status = 'assigned') introduced in #698.
-      if (
-        sql === 'UPDATE tasks SET status = ?, updated_at = ? WHERE id = ? AND workspace_id = ?' ||
-        sql === "UPDATE tasks SET status = ?, updated_at = ? WHERE id = ? AND status = 'assigned' AND workspace_id = ?"
-      ) {
+      if (sql.includes("metadata = json_set") && sql.includes("$.dispatch_claim")) {
         return {
-          run: (status: string, _updatedAt: number, taskId: number) => {
+          run: (status: string, _updatedAt: number, _claimId: string, taskId: number) => {
             mockDbState.statusUpdates.push({ status, taskId })
             return { changes: 1 }
           },
         }
       }
-      if (sql === 'UPDATE tasks SET metadata = ?, updated_at = ? WHERE id = ? AND workspace_id = ?') {
+      if (sql.startsWith('UPDATE tasks SET metadata = ?') && sql.includes('$.dispatch_claim')) {
         return {
           run: (metadata: string, _updatedAt: number, taskId: number) => {
             mockDbState.metadataUpdates.push({ metadata, taskId })

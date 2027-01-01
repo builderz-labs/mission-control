@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
@@ -584,8 +585,8 @@ export async function reconcileDeferredTaskCompletions(options: {
           updated_at = ?
       WHERE id = ?
         AND workspace_id = ?
-        AND status = 'in_progress'
-    `).run(truncated, JSON.stringify(nextMetadata), now, task.id, task.workspace_id)
+        AND status = 'in_progress' AND metadata = ?
+    `).run(truncated, JSON.stringify(nextMetadata), now, task.id, task.workspace_id, task.metadata)
 
     if (update.changes === 0) continue
 
@@ -1398,6 +1399,23 @@ async function callDirectly(task: DispatchableTask, prompt: string): Promise<Age
   return callClaudeDirectly(task, prompt)
 }
 
+// A resume can reach the same status before an old provider call returns.
+// Bind writes to this claim and retire any deferred run from an earlier attempt.
+function claimTask(db: Database.Database, task: { id: number; workspace_id: number }, from: 'review' | 'assigned') {
+  const claimId = randomUUID()
+  const current = "CASE WHEN json_valid(metadata) THEN CASE WHEN json_type(metadata) = 'object' THEN metadata END END"
+  const base = from === 'review' ? current : `json_remove(${current}, '$.async_state', '$.dispatch_run_id')`
+  const claim = db.prepare(`
+    UPDATE tasks SET status = ?, updated_at = ?,
+      metadata = json_set(COALESCE(${base}, '{}'), '$.dispatch_claim', ?)
+    WHERE id = ? AND workspace_id = ? AND status = ?
+  `).run(from === 'review' ? 'quality_review' : 'in_progress', Math.floor(Date.now() / 1000),
+    claimId, task.id, task.workspace_id, from)
+  return claim.changes ? claimId : null
+}
+
+const claimFilter = "json_extract(metadata, '$.dispatch_claim') = ?"
+
 interface ReviewableTask {
   id: number
   title: string
@@ -1505,9 +1523,9 @@ export async function runAegisReviews(): Promise<{ ok: boolean; message: string 
   const results: Array<{ id: number; verdict: string; error?: string }> = []
 
   for (const task of tasks) {
-    // Move to quality_review to prevent re-processing
-    db.prepare('UPDATE tasks SET status = ?, updated_at = ? WHERE id = ? AND workspace_id = ?')
-      .run('quality_review', Math.floor(Date.now() / 1000), task.id, task.workspace_id)
+    // A previous item in this batch may have awaited a provider while this task changed.
+    const claimId = claimTask(db, task, 'review')
+    if (!claimId) continue
 
     eventBus.broadcast('task.status_changed', {
       id: task.id,
@@ -1559,17 +1577,24 @@ export async function runAegisReviews(): Promise<{ ok: boolean; message: string 
 
       const verdict = parseReviewVerdict(agentResponse.text)
 
-      // Insert quality review record (approved|rejected only; blocked is not a quality verdict)
-      if (verdict.status !== 'blocked') {
-        db.prepare(`
-          INSERT INTO quality_reviews (task_id, reviewer, status, notes, workspace_id)
-          VALUES (?, 'aegis', ?, ?, ?)
-        `).run(task.id, verdict.status, verdict.notes, task.workspace_id)
-      }
+      // Commit the verdict only while we still own the review. A worker or
+      // operator may have parked the task while the provider was running.
+      const applyVerdict = db.transaction((transition: () => number) => {
+        if (!transition()) return false
+        if (verdict.status !== 'blocked') {
+          db.prepare(`
+            INSERT INTO quality_reviews (task_id, reviewer, status, notes, workspace_id)
+            VALUES (?, 'aegis', ?, ?, ?)
+          `).run(task.id, verdict.status, verdict.notes, task.workspace_id)
+        }
+        return true
+      })
 
       if (verdict.status === 'approved') {
-        db.prepare('UPDATE tasks SET status = ?, updated_at = ? WHERE id = ? AND workspace_id = ?')
-          .run('done', Math.floor(Date.now() / 1000), task.id, task.workspace_id)
+        if (!applyVerdict(() => db.prepare(`
+          UPDATE tasks SET status = 'done', completed_at = COALESCE(completed_at, unixepoch()), updated_at = unixepoch()
+          WHERE id = ? AND workspace_id = ? AND status = 'quality_review' AND ${claimFilter}
+        `).run(task.id, task.workspace_id, claimId).changes)) continue
 
         eventBus.broadcast('task.status_changed', {
           id: task.id,
@@ -1583,8 +1608,8 @@ export async function runAegisReviews(): Promise<{ ok: boolean; message: string 
         // Not redispatched to the worker; dispatch_attempts is not changed (not a quality failure).
         const now = Math.floor(Date.now() / 1000)
         const blockedError = `Aegis blocked: ${verdict.notes}`
-        db.prepare('UPDATE tasks SET status = ?, error_message = ?, updated_at = ? WHERE id = ? AND workspace_id = ?')
-          .run('awaiting_owner', blockedError, now, task.id, task.workspace_id)
+        if (!applyVerdict(() => db.prepare(`UPDATE tasks SET status = ?, error_message = ?, updated_at = ? WHERE id = ? AND workspace_id = ? AND status = 'quality_review' AND ${claimFilter}`)
+          .run('awaiting_owner', blockedError, now, task.id, task.workspace_id, claimId).changes)) continue
 
         eventBus.broadcast('task.status_changed', {
           id: task.id,
@@ -1609,8 +1634,8 @@ export async function runAegisReviews(): Promise<{ ok: boolean; message: string 
 
         if (newAttempts >= maxAegisRetries) {
           // Too many rejections — move to failed
-          db.prepare('UPDATE tasks SET status = ?, error_message = ?, dispatch_attempts = ?, updated_at = ? WHERE id = ? AND workspace_id = ?')
-            .run('failed', `Aegis rejected ${newAttempts} times. Last: ${verdict.notes}`, newAttempts, now, task.id, task.workspace_id)
+          if (!applyVerdict(() => db.prepare(`UPDATE tasks SET status = ?, error_message = ?, dispatch_attempts = ?, updated_at = ? WHERE id = ? AND workspace_id = ? AND status = 'quality_review' AND ${claimFilter}`)
+            .run('failed', `Aegis rejected ${newAttempts} times. Last: ${verdict.notes}`, newAttempts, now, task.id, task.workspace_id, claimId).changes)) continue
 
           eventBus.broadcast('task.status_changed', {
             id: task.id,
@@ -1623,8 +1648,8 @@ export async function runAegisReviews(): Promise<{ ok: boolean; message: string 
           syncAndEscalateIfFailed(task, 'failed', `Aegis rejected ${newAttempts} times`, newAttempts)
         } else {
           // Requeue to assigned for re-dispatch with feedback
-          db.prepare('UPDATE tasks SET status = ?, error_message = ?, dispatch_attempts = ?, updated_at = ? WHERE id = ? AND workspace_id = ?')
-            .run('assigned', `Aegis rejected: ${verdict.notes}`, newAttempts, now, task.id, task.workspace_id)
+          if (!applyVerdict(() => db.prepare(`UPDATE tasks SET status = ?, error_message = ?, dispatch_attempts = ?, updated_at = ? WHERE id = ? AND workspace_id = ? AND status = 'quality_review' AND ${claimFilter}`)
+            .run('assigned', `Aegis rejected: ${verdict.notes}`, newAttempts, now, task.id, task.workspace_id, claimId).changes)) continue
 
           eventBus.broadcast('task.status_changed', {
             id: task.id,
@@ -1661,8 +1686,9 @@ export async function runAegisReviews(): Promise<{ ok: boolean; message: string 
       logger.error({ taskId: task.id, err }, 'Aegis review failed')
 
       // Revert to review so it can be retried
-      db.prepare('UPDATE tasks SET status = ?, updated_at = ? WHERE id = ? AND workspace_id = ?')
-        .run('review', Math.floor(Date.now() / 1000), task.id, task.workspace_id)
+      const update = db.prepare(`UPDATE tasks SET status = ?, updated_at = ? WHERE id = ? AND workspace_id = ? AND status = 'quality_review' AND ${claimFilter}`)
+        .run('review', Math.floor(Date.now() / 1000), task.id, task.workspace_id, claimId)
+      if (!update.changes) continue
 
       eventBus.broadcast('task.status_changed', {
         id: task.id,
@@ -1682,7 +1708,7 @@ export async function runAegisReviews(): Promise<{ ok: boolean; message: string 
 
   return {
     ok: errors === 0,
-    message: `Reviewed ${tasks.length}: ${approved} approved, ${rejected} rejected${blocked ? `, ${blocked} blocked` : ''}${errors ? `, ${errors} error(s)` : ''}`,
+    message: `Reviewed ${results.length}: ${approved} approved, ${rejected} rejected${blocked ? `, ${blocked} blocked` : ''}${errors ? `, ${errors} error(s)` : ''}`,
   }
 }
 
@@ -1697,7 +1723,7 @@ export async function requeueStaleTasks(): Promise<{ ok: boolean; message: strin
   const maxDispatchRetries = 5
 
   const staleTasks = db.prepare(`
-    SELECT t.id, t.title, t.assigned_to, t.dispatch_attempts, t.workspace_id,
+    SELECT t.id, t.title, t.assigned_to, t.dispatch_attempts, t.workspace_id, t.updated_at, t.metadata,
            a.status as agent_status, a.last_seen as agent_last_seen
     FROM tasks t
     LEFT JOIN agents a ON a.name = t.assigned_to AND a.workspace_id = t.workspace_id
@@ -1705,6 +1731,7 @@ export async function requeueStaleTasks(): Promise<{ ok: boolean; message: strin
       AND t.updated_at < ?
   `).all(staleThreshold) as Array<{
     id: number; title: string; assigned_to: string | null; dispatch_attempts: number
+    updated_at: number; metadata: string | null
     workspace_id: number; agent_status: string | null; agent_last_seen: number | null
   }>
 
@@ -1722,6 +1749,11 @@ export async function requeueStaleTasks(): Promise<{ ok: boolean; message: strin
   // before any direct-API dispatch can run.
   const directApiSkipsStaleCheck = !isGatewayAvailable() && isDirectDispatchAvailable()
 
+  // Another connection can claim the task between the stale scan and this write.
+  const recover = db.prepare(`
+    UPDATE tasks SET status = ?, error_message = ?, dispatch_attempts = ?, updated_at = ?
+    WHERE id = ? AND workspace_id = ? AND status = 'in_progress' AND updated_at = ? AND metadata IS ?
+  `)
   for (const task of staleTasks) {
     if (directApiSkipsStaleCheck) continue
     // Only requeue if the agent is offline or unknown
@@ -1731,8 +1763,8 @@ export async function requeueStaleTasks(): Promise<{ ok: boolean; message: strin
     const newAttempts = (task.dispatch_attempts ?? 0) + 1
 
     if (newAttempts >= maxDispatchRetries) {
-      db.prepare('UPDATE tasks SET status = ?, error_message = ?, dispatch_attempts = ?, updated_at = ? WHERE id = ? AND workspace_id = ?')
-        .run('failed', `Task stuck in_progress ${newAttempts} times — agent "${task.assigned_to}" offline. Moved to failed.`, newAttempts, now, task.id, task.workspace_id)
+      const update = recover.run('failed', `Task stuck in_progress ${newAttempts} times — agent "${task.assigned_to}" offline. Moved to failed.`, newAttempts, now, task.id, task.workspace_id, task.updated_at, task.metadata)
+      if (!update.changes) continue
 
       eventBus.broadcast('task.status_changed', {
         id: task.id,
@@ -1746,8 +1778,8 @@ export async function requeueStaleTasks(): Promise<{ ok: boolean; message: strin
       syncAndEscalateIfFailed(task as any, 'failed', `Task stuck in_progress ${newAttempts} times`, newAttempts)
       failed++
     } else {
-      db.prepare('UPDATE tasks SET status = ?, error_message = ?, dispatch_attempts = ?, updated_at = ? WHERE id = ? AND workspace_id = ?')
-        .run('assigned', `Requeued: agent "${task.assigned_to}" went offline while task was in_progress`, newAttempts, now, task.id, task.workspace_id)
+      const update = recover.run('assigned', `Requeued: agent "${task.assigned_to}" went offline while task was in_progress`, newAttempts, now, task.id, task.workspace_id, task.updated_at, task.metadata)
+      if (!update.changes) continue
 
       // Add a comment explaining the requeue
       db.prepare(`
@@ -1820,22 +1852,14 @@ export async function dispatchAssignedTasks(): Promise<{ ok: boolean; message: s
   }
 
   const results: Array<{ id: number; success: boolean; error?: string }> = []
-  const now = Math.floor(Date.now() / 1000)
 
   for (const task of tasks) {
     // Atomically claim the task: only flip to in_progress if it is still
     // 'assigned'. If two dispatchers race (e.g. concurrent scheduler ticks or
     // multiple workers polling), exactly one UPDATE reports changes=1 and the
     // loser skips this task — preventing double-dispatch (issue/PR #698).
-    const claim = db
-      .prepare("UPDATE tasks SET status = ?, updated_at = ? WHERE id = ? AND status = 'assigned' AND workspace_id = ?")
-      .run('in_progress', now, task.id, task.workspace_id)
-
-    if (claim.changes === 0) {
-      // Another dispatcher won the race (or the task was cancelled between
-      // SELECT and UPDATE). Skip silently — no event, no activity, no work.
-      continue
-    }
+    const claimId = claimTask(db, task, 'assigned')
+    if (!claimId) continue
 
     eventBus.broadcast('task.status_changed', {
       id: task.id,
@@ -1924,8 +1948,9 @@ export async function dispatchAssignedTasks(): Promise<{ ok: boolean; message: s
           async_state: asyncState,
           async_dispatched_at: Math.floor(Date.now() / 1000),
         }
-        db.prepare('UPDATE tasks SET metadata = ?, updated_at = ? WHERE id = ? AND workspace_id = ?')
-          .run(JSON.stringify(pendingMeta), Math.floor(Date.now() / 1000), task.id, task.workspace_id)
+        const update = db.prepare(`UPDATE tasks SET metadata = ?, updated_at = ? WHERE id = ? AND workspace_id = ? AND status = 'in_progress' AND ${claimFilter}`)
+          .run(JSON.stringify(pendingMeta), Math.floor(Date.now() / 1000), task.id, task.workspace_id, claimId)
+        if (!update.changes) continue
 
         eventBus.broadcast('task.updated', {
           id: task.id,
@@ -1994,8 +2019,9 @@ export async function dispatchAssignedTasks(): Promise<{ ok: boolean; message: s
           async_state: asyncState,
           async_dispatched_at: Math.floor(Date.now() / 1000),
         }
-        db.prepare('UPDATE tasks SET metadata = ?, updated_at = ? WHERE id = ? AND workspace_id = ?')
-          .run(JSON.stringify(pendingMeta), Math.floor(Date.now() / 1000), task.id, task.workspace_id)
+        const update = db.prepare(`UPDATE tasks SET metadata = ?, updated_at = ? WHERE id = ? AND workspace_id = ? AND status = 'in_progress' AND ${claimFilter}`)
+          .run(JSON.stringify(pendingMeta), Math.floor(Date.now() / 1000), task.id, task.workspace_id, claimId)
+        if (!update.changes) continue
 
         eventBus.broadcast('task.updated', {
           id: task.id,
@@ -2044,9 +2070,11 @@ export async function dispatchAssignedTasks(): Promise<{ ok: boolean; message: s
       }
 
       // Update task: status → review, set outcome
-      db.prepare(`
-        UPDATE tasks SET status = ?, outcome = ?, resolution = ?, metadata = ?, updated_at = ? WHERE id = ? AND workspace_id = ?
-      `).run('review', 'success', truncated, JSON.stringify(existingMeta), Math.floor(Date.now() / 1000), task.id, task.workspace_id)
+      const completion = db.prepare(`
+        UPDATE tasks SET status = ?, outcome = ?, resolution = ?, metadata = ?, updated_at = ?
+        WHERE id = ? AND workspace_id = ? AND status = 'in_progress' AND ${claimFilter}
+      `).run('review', 'success', truncated, JSON.stringify(existingMeta), Math.floor(Date.now() / 1000), task.id, task.workspace_id, claimId)
+      if (!completion.changes) continue
 
       // Add a comment from the agent with the full response
       db.prepare(`
@@ -2102,8 +2130,9 @@ export async function dispatchAssignedTasks(): Promise<{ ok: boolean; message: s
       if (newAttempts >= maxDispatchRetries) {
         const failureMessage = `Dispatch failed ${newAttempts} times. Last: ${errorMsg.substring(0, 5000)}`
         // Too many failures — move to failed
-        db.prepare('UPDATE tasks SET status = ?, error_message = ?, dispatch_attempts = ?, updated_at = ? WHERE id = ? AND workspace_id = ?')
-          .run('failed', failureMessage, newAttempts, Math.floor(Date.now() / 1000), task.id, task.workspace_id)
+        const update = db.prepare(`UPDATE tasks SET status = ?, error_message = ?, dispatch_attempts = ?, updated_at = ? WHERE id = ? AND workspace_id = ? AND status = 'in_progress' AND ${claimFilter}`)
+          .run('failed', failureMessage, newAttempts, Math.floor(Date.now() / 1000), task.id, task.workspace_id, claimId)
+        if (!update.changes) continue
 
         eventBus.broadcast('task.status_changed', {
           id: task.id,
@@ -2116,8 +2145,9 @@ export async function dispatchAssignedTasks(): Promise<{ ok: boolean; message: s
         syncAndEscalateIfFailed(task, 'failed', `Dispatch failed ${newAttempts} times`, newAttempts)
       } else {
         // Revert to assigned so it can be retried on the next tick
-        db.prepare('UPDATE tasks SET status = ?, error_message = ?, dispatch_attempts = ?, updated_at = ? WHERE id = ? AND workspace_id = ?')
-          .run('assigned', errorMsg.substring(0, 5000), newAttempts, Math.floor(Date.now() / 1000), task.id, task.workspace_id)
+        const update = db.prepare(`UPDATE tasks SET status = ?, error_message = ?, dispatch_attempts = ?, updated_at = ? WHERE id = ? AND workspace_id = ? AND status = 'in_progress' AND ${claimFilter}`)
+          .run('assigned', errorMsg.substring(0, 5000), newAttempts, Math.floor(Date.now() / 1000), task.id, task.workspace_id, claimId)
+        if (!update.changes) continue
 
         eventBus.broadcast('task.status_changed', {
           id: task.id,
