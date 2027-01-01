@@ -440,6 +440,7 @@ describe('existing-session deferred dispatch', () => {
         deliver: false,
       }),
       125_000,
+      { beforeSend: expect.any(Function) },
     )
     expect(mockDbState.metadataUpdates).toHaveLength(1)
     const metadata = JSON.parse(mockDbState.metadataUpdates[0].metadata)

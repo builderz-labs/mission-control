@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
+import { GatewayNotSentError } from '../gateway-not-sent'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({
@@ -116,6 +117,7 @@ describe('Aegis blocked verdict', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
     h.db.close()
     rmSync(directory, { recursive: true, force: true })
   })
@@ -240,9 +242,139 @@ describe('Aegis blocked verdict', () => {
     expect(h.broadcast).not.toHaveBeenCalled()
   })
 
-  it('still retries a transient dispatch failure', async () => {
-    h.db.exec("UPDATE tasks SET status = 'assigned'")
+  function localTask() {
+    vi.stubEnv('MC_DISABLE_RUNTIME_SCAN', '1')
+    vi.stubEnv('LOCAL_LLM_ENDPOINT', 'https://synthetic.invalid/v1')
+    vi.stubEnv('LOCAL_LLM_API_KEY', '')
+    h.db.exec(`DELETE FROM gateways;
+      UPDATE agents SET config = '{"dispatchRuntime":"direct","dispatchModel":"local/test"}';
+      UPDATE tasks SET status = 'assigned', dispatch_attempts = 0`)
+  }
+
+  it('holds a lost direct response across restart and concurrent ticks', async () => {
+    localTask()
+    const accepted = vi.fn().mockRejectedValueOnce(new Error('synthetic receipt lost'))
+      .mockImplementation(async () => Response.json({ choices: [{ message: { content: 'duplicate' } }] }))
+    vi.stubGlobal('fetch', accepted)
+    await dispatchAssignedTasks()
+    expect(accepted).toHaveBeenCalledOnce()
+    h.db.close()
+    h.db = new Database(join(directory, 'tasks.db'))
+    await Promise.all([dispatchAssignedTasks(), dispatchAssignedTasks()])
+    await dispatchAssignedTasks()
+    expect(accepted).toHaveBeenCalledOnce()
+    expect(task()).toMatchObject({ status: 'awaiting_owner', dispatch_attempts: 0 })
+    expect(task().error_message).toMatch(/reconcile/i)
+    expect(h.callOpenClawGateway).not.toHaveBeenCalled()
+  })
+
+  it('holds a sleeping dispatch and ignores its late receipt', async () => {
+    localTask()
+    let finish!: (response: Response) => void
+    const accepted = vi.fn().mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      .mockImplementation(async () => Response.json({ choices: [{ message: { content: 'duplicate' } }] }))
+    vi.stubGlobal('fetch', accepted)
+    const first = dispatchAssignedTasks()
+    expect(accepted).toHaveBeenCalledOnce()
+    h.db.exec("INSERT INTO gateways VALUES ('healthy'); UPDATE tasks SET updated_at = unixepoch() - 660")
+    await requeueStaleTasks()
+    await Promise.all([dispatchAssignedTasks(), dispatchAssignedTasks()])
+    finish(Response.json({ choices: [{ message: { content: 'late' } }] }))
+    await first
+    expect(accepted).toHaveBeenCalledOnce()
+    expect(h.callOpenClawGateway).not.toHaveBeenCalled()
+    expect(task().status).toBe('awaiting_owner')
+  })
+
+  it.each(['agent', 'chat.send'])('holds an ambiguous %s timeout without switching transports', async method => {
+    const metadata = method === 'chat.send' ? { target_session: 'test-session' } : {}
+    h.db.prepare("UPDATE tasks SET status = 'assigned', metadata = ?").run(JSON.stringify(metadata))
     h.callOpenClawGateway.mockRejectedValueOnce(new Error('timeout'))
+    await dispatchAssignedTasks()
+    await dispatchAssignedTasks()
+    expect(h.callOpenClawGateway).toHaveBeenCalledOnce()
+    expect(h.callOpenClawGateway.mock.calls[0][0]).toBe(method)
+    expect(task().status).toBe('awaiting_owner')
+    expect(JSON.parse(h.db.prepare('SELECT metadata FROM tasks').get().metadata)).toMatchObject({
+      async_state: 'unconfirmed', async_reconciliation: 'manual_required',
+    })
+  })
+
+  it('keeps a confirmed run available for reconciliation after sleep', async () => {
+    h.db.exec("UPDATE tasks SET status = 'assigned'")
+    h.callOpenClawGateway.mockResolvedValueOnce({ status: 'accepted', runId: 'original' })
+    await dispatchAssignedTasks()
+    h.db.exec('UPDATE tasks SET updated_at = unixepoch() - 660')
+    await requeueStaleTasks()
+    await dispatchAssignedTasks()
+    expect(task().status).toBe('in_progress')
+    const waitForRun = vi.fn(async () => ({ complete: true, text: 'Confirmed' }))
+    await reconcileDeferredTaskCompletions({ waitForRun })
+    expect(waitForRun).toHaveBeenCalledWith('original')
+    expect(task().status).toBe('review')
+    expect(h.callOpenClawGateway).toHaveBeenCalledOnce()
+  })
+
+  it('does not request another review when a review response is lost', async () => {
+    h.callOpenClawGateway.mockRejectedValueOnce(new Error('timeout'))
+    await runAegisReviews()
+    await runAegisReviews()
+    expect(task().status).toBe('awaiting_owner')
+    expect(h.callOpenClawGateway).toHaveBeenCalledOnce()
+  })
+
+  it.each([true, false])('recovers interrupted reviews only with a claim (claimed=%s)', async claimed => {
+    h.db.prepare("UPDATE tasks SET status = 'quality_review', metadata = ?")
+      .run(claimed ? JSON.stringify({ dispatch_claim: 'review-attempt' }) : null)
+    h.db.close()
+    h.db = new Database(join(directory, 'tasks.db'))
+    await requeueStaleTasks()
+    await runAegisReviews()
+    expect(task().status).toBe(claimed ? 'awaiting_owner' : 'quality_review')
+    expect(h.callOpenClawGateway).not.toHaveBeenCalled()
+  })
+
+  it('holds a legacy offline task without a claim instead of sending again', async () => {
+    h.db.exec("UPDATE tasks SET status = 'in_progress'")
+    await requeueStaleTasks()
+    await dispatchAssignedTasks()
+    expect(task().status).toBe('awaiting_owner')
+    expect(h.callOpenClawGateway).not.toHaveBeenCalled()
+  })
+
+  it('preserves a matching late run ID as evidence without releasing the hold', async () => {
+    h.db.exec("UPDATE tasks SET status = 'assigned'")
+    h.callOpenClawGateway.mockImplementationOnce(async () => {
+      h.db.exec('UPDATE tasks SET updated_at = unixepoch() - 660')
+      await requeueStaleTasks()
+      return { status: 'accepted', runId: 'late' }
+    })
+    await dispatchAssignedTasks()
+    await dispatchAssignedTasks()
+    expect(task().status).toBe('awaiting_owner')
+    expect(JSON.parse(h.db.prepare('SELECT metadata FROM tasks').get().metadata)).toMatchObject({
+      dispatch_run_id: 'late', async_state: 'confirmed_late', async_reconciliation: 'manual_required',
+    })
+    expect(h.callOpenClawGateway).toHaveBeenCalledOnce()
+  })
+
+  it('rechecks ownership after the gateway handshake', async () => {
+    h.db.exec("UPDATE tasks SET status = 'assigned'")
+    const checks: boolean[] = []
+    h.callOpenClawGateway.mockImplementationOnce(async (_method, _params, _timeout, options) => {
+      checks.push(options.beforeSend())
+      park()
+      checks.push(options.beforeSend())
+      throw new GatewayNotSentError('claim changed')
+    })
+    await dispatchAssignedTasks()
+    expect(checks).toEqual([true, false])
+    expect(task()).toMatchObject({ status: 'awaiting_owner', error_message: 'Need access' })
+  })
+
+  it('still retries a confirmed pre-send handshake failure', async () => {
+    h.db.exec("UPDATE tasks SET status = 'assigned'")
+    h.callOpenClawGateway.mockRejectedValueOnce(new GatewayNotSentError('timeout'))
     await dispatchAssignedTasks()
     expect(task()).toMatchObject({ status: 'assigned', dispatch_attempts: 2, error_message: 'timeout' })
     await dispatchAssignedTasks()
