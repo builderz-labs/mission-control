@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react'
 import { type CurrentUser, useMissionControl } from '@/store'
 import { ApiError, apiFetch } from './api-client'
 
@@ -15,7 +15,7 @@ let stopWatching: (() => void) | undefined
 
 class SharedRead {
   snapshot = empty
-  listeners = new Map<Listener, number>()
+  listeners = new Map<Listener, { current: number | null }>()
   private timer?: ReturnType<typeof setInterval>
   private interval?: number
   private pending?: AbortController
@@ -24,10 +24,14 @@ class SharedRead {
   constructor(readonly path: string) {}
 
   schedule() {
-    const interval = Math.min(...this.listeners.values())
+    let interval: number | undefined
+    for (const { current } of this.listeners.values()) {
+      if (current !== null && (interval === undefined || current < interval)) interval = current
+    }
     if (this.interval === interval) return
     clearInterval(this.timer)
     this.interval = interval
+    if (interval === undefined) return
     this.timer = setInterval(() => {
       if (!this.pending) this.refresh()
     }, interval)
@@ -134,13 +138,21 @@ const serverSnapshot = () => empty
 
 /**
  * Share one authenticated JSON GET per exact API path, including query filters.
- * Pass null to disable. Consumers must treat data as immutable. The shortest
- * requested interval wins. Call refresh after a mutation to supersede old reads.
+ * A null path disables the subscription. A null interval keeps the bootstrap,
+ * explicit refresh and recovery snapshots without requesting periodic polling.
+ * The shortest active interval wins. Treat shared data as immutable.
  */
-export function useSharedRead<T>(path: string | null, intervalMs: number) {
+export function useSharedRead<T>(path: string | null, intervalMs: number | null) {
   if (path !== null && !path.startsWith('/api/')) throw new Error('Expected a local API path')
-  if (!Number.isFinite(intervalMs) || intervalMs <= 0) throw new Error('Expected a positive interval')
+  if (intervalMs !== null && (!Number.isFinite(intervalMs) || intervalMs <= 0)) throw new Error('Expected a positive interval')
   const scope = useSyncExternalStore(observeScope, getRevision, serverRevision)
+  // Keep the subscription and any pending read alive across cadence changes.
+  const cadence = useRef(intervalMs)
+  useEffect(() => {
+    cadence.current = intervalMs
+    if (path && scope === revision && !document.hidden) reads.get(path)?.schedule()
+  }, [intervalMs, path, scope])
+
   const subscribe = useCallback((notify: Listener) => {
     const user = useMissionControl.getState().currentUser
     if (!path || scope !== revision || !user || expiredUsers.has(user)) return () => {}
@@ -152,7 +164,7 @@ export function useSharedRead<T>(path: string | null, intervalMs: number) {
       const initial = read
       void Promise.resolve().then(() => initial.bootstrap())
     }
-    read.listeners.set(notify, intervalMs)
+    read.listeners.set(notify, cadence)
     if (!document.hidden) read.schedule()
     return () => {
       read.listeners.delete(notify)
@@ -162,7 +174,7 @@ export function useSharedRead<T>(path: string | null, intervalMs: number) {
         reads.delete(path)
       } else if (!document.hidden) read.schedule()
     }
-  }, [path, intervalMs, scope])
+  }, [path, scope])
 
   const { data, error } = useSyncExternalStore(subscribe,
     () => (path && scope === revision && reads.get(path)?.snapshot) || empty, serverSnapshot)
