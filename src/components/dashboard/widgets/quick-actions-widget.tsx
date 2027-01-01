@@ -4,7 +4,6 @@ import {
   QuickAction,
   SpawnActionIcon,
   LogActionIcon,
-  TaskActionIcon,
   MemoryActionIcon,
   SessionIcon,
   PipelineActionIcon,
@@ -21,11 +20,7 @@ function getContextualActions(data: DashboardData): Array<{
 }> {
   const {
     isLocal,
-    activeSessions,
     errorCount,
-    reviewCount,
-    runningTasks,
-    backlogCount,
     agents,
     dbStats,
   } = data
@@ -48,28 +43,6 @@ function getContextualActions(data: DashboardData): Array<{
       tab: 'logs',
       icon: <LogActionIcon />,
       priority: 100,
-    })
-  }
-
-  // High priority: tasks waiting for review
-  if (reviewCount > 0) {
-    actions.push({
-      label: 'Review Pending Tasks',
-      desc: `${reviewCount} task${reviewCount !== 1 ? 's' : ''} awaiting review`,
-      tab: 'tasks',
-      icon: <TaskActionIcon />,
-      priority: 90,
-    })
-  }
-
-  // Contextual: agents/sessions idle — suggest dispatching work
-  if (activeSessions === 0 && agentTotal > 0) {
-    actions.push({
-      label: 'Dispatch a Task',
-      desc: 'Agents are idle',
-      tab: 'tasks',
-      icon: <TaskActionIcon />,
-      priority: 70,
     })
   }
 
@@ -112,14 +85,6 @@ function getContextualActions(data: DashboardData): Array<{
   })
 
   actions.push({
-    label: 'Task Board',
-    desc: `${runningTasks} running · ${backlogCount} queued`,
-    tab: 'tasks',
-    icon: <TaskActionIcon />,
-    priority: 25,
-  })
-
-  actions.push({
     label: 'Memory',
     desc: 'Knowledge + recall',
     tab: 'memory',
@@ -132,7 +97,7 @@ function getContextualActions(data: DashboardData): Array<{
   return actions
     .sort((a, b) => b.priority - a.priority)
     .filter((a) => {
-      const key = `${a.tab}:${a.label}`
+      const key = a.tab
       if (seen.has(key)) return false
       seen.add(key)
       return true
@@ -145,7 +110,7 @@ export function QuickActionsWidget({ data }: { data: DashboardData }) {
   const actions = getContextualActions(data)
 
   return (
-    <section className="grid grid-cols-2 lg:grid-cols-5 gap-2">
+    <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
       {actions.map((action) => (
         <QuickAction
           key={`${action.tab}-${action.label}`}

@@ -7,7 +7,6 @@ export function BriefingBarWidget({ data }: { data: DashboardData }) {
     isLocal,
     activeSessions,
     onlineAgents,
-    runningTasks,
     reviewCount,
     errorCount,
     claudeStats,
@@ -44,19 +43,9 @@ export function BriefingBarWidget({ data }: { data: DashboardData }) {
           }
         </BriefingItem>
 
-        <BriefingItem
-          dot="blue"
-          onClick={() => navigateToPanel('tasks')}
-        >
-          <b>{runningTasks}</b> task{runningTasks !== 1 ? 's' : ''} running
-        </BriefingItem>
-
-        {reviewCount > 0 && (
-          <BriefingItem
-            dot="amber"
-            onClick={() => navigateToPanel('tasks')}
-          >
-            <b>{reviewCount}</b> need{reviewCount === 1 ? 's' : ''} review
+        {dbStats && (
+          <BriefingItem dot="blue">
+            Workspace · <b>{dbStats.tasks.byStatus.in_progress ?? 0}</b> in progress · <b>{reviewCount}</b> in review
           </BriefingItem>
         )}
 
