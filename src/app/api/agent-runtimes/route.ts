@@ -7,6 +7,7 @@ import type { RuntimeId, DeploymentMode } from '@/lib/agent-runtimes'
 import { runtimeInstallsEnabled } from '@/lib/runtime-install-security'
 import { clearHermesDetectionCache } from '@/lib/hermes-sessions'
 import { logAuditEvent } from '@/lib/db'
+import { runtimeEvidence } from '@/lib/runtime-evidence'
 import { logger } from '@/lib/logger'
 
 const VALID_RUNTIMES = new Set<RuntimeId>(['openclaw', 'hermes', 'claude', 'codex', 'opencode'])
@@ -25,6 +26,7 @@ export async function GET(request: NextRequest) {
   // separate truths.
   const runtimes = detectAllRuntimes().map((runtime) => ({
     ...runtime,
+    evidence: runtimeEvidence(runtime),
     capabilities: getRuntimeCapabilities(runtime.id),
   }))
   const activeJobs = getActiveJobs()
@@ -97,7 +99,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid runtime' }, { status: 400 })
     }
     const status = detectRuntime(runtime)
-    return NextResponse.json({ status })
+    return NextResponse.json({ status: { ...status, evidence: runtimeEvidence(status) } })
   }
 
   return NextResponse.json({ error: 'Unknown action' }, { status: 400 })

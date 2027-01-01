@@ -4,6 +4,7 @@ import Image from 'next/image'
 import { createPortal } from 'react-dom'
 import { useState, useEffect, useCallback } from 'react'
 import { useTranslations } from 'next-intl'
+import type { RuntimeEvidence } from '@/lib/runtime-evidence'
 import { Button } from '@/components/ui/button'
 import { Loader } from '@/components/ui/loader'
 import { useMissionControl } from '@/store'
@@ -46,6 +47,7 @@ interface RuntimeStatusInfo {
   authRequired: boolean
   authHint: string
   authenticated: boolean
+  evidence?: RuntimeEvidence
 }
 
 interface SystemCapabilities {
@@ -360,10 +362,10 @@ function StepWelcome({ isGateway, capabilities, runtimeStatuses, runtimesLoading
             <>
               <div className="rounded-lg border border-border/30 bg-surface-1/20 divide-y divide-border/20">
                 {runtimeStatuses.map((rt) => (
-                  <div key={rt.id} className="flex items-center justify-between px-3 py-2.5">
+                  <div key={rt.id} className="flex flex-wrap gap-2 items-center justify-between px-3 py-2.5">
                     <div className="flex items-center gap-2.5">
                       <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                        rt.installed && (!rt.authRequired || rt.authenticated)
+                        rt.evidence?.ready === true
                           ? 'bg-emerald-400'
                           : rt.installed
                             ? 'bg-amber-400'
@@ -379,17 +381,15 @@ function StepWelcome({ isGateway, capabilities, runtimeStatuses, runtimesLoading
                       </div>
                     </div>
                     <span className={`text-2xs ${
-                      rt.installed && (!rt.authRequired || rt.authenticated)
+                      rt.evidence?.ready === true
                         ? 'text-emerald-400'
                         : rt.installed
                           ? 'text-amber-400'
                           : 'text-muted-foreground/40'
                     }`}>
-                      {!rt.installed
+                      {rt.evidence?.installed === null ? 'Scan disabled' : !rt.installed
                         ? t('runtimeNotInstalled')
-                        : rt.authRequired && !rt.authenticated
-                          ? t('runtimeNotAuthenticated')
-                          : t('runtimeAuthenticated')}
+                        : rt.evidence?.ready ? 'Ready' : 'Installed · access unverified'}
                     </span>
                   </div>
                 ))}
@@ -397,7 +397,7 @@ function StepWelcome({ isGateway, capabilities, runtimeStatuses, runtimesLoading
 
               {totalCount > 0 && (
                 <p className="text-xs text-muted-foreground mt-2">
-                  {t('runtimesReady', { installed: installedCount, total: totalCount })}
+                  {installedCount} of {totalCount} runtimes detected
                 </p>
               )}
 
