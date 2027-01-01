@@ -130,7 +130,9 @@ it('requires an advancing heartbeat after mount and rejects replay, future, stal
     expect(screen.getByText('Presence unknown')).toBeVisible()
     act(() => vi.advanceTimersByTime(2000))
     await check(now + 2)
-    expect(screen.getByText('Presence: recent direct heartbeat')).toBeVisible()
+    const pulse = screen.getByText('Presence: recent direct heartbeat').previousElementSibling
+    expect(pulse).toHaveAttribute('aria-hidden', 'true')
+    expect(pulse?.querySelector('svg')).not.toBeNull()
     await check(now + 2)
     expect(screen.getByText('Presence unknown')).toBeVisible()
     await check(now + 4)
@@ -149,4 +151,28 @@ it('requires an advancing heartbeat after mount and rejects replay, future, stal
   } finally {
     vi.useRealTimers()
   }
+})
+
+it.each([
+  ['idle', '○'], ['busy', '~'], ['offline', '−'], ['error', '!'], ['online', '?'],
+])('pairs %s with a decorative shape and a single readable label', async (status, mark) => {
+  fixture.current = { ...agent, status }
+  mockSnapshot([])
+  render(<AgentSquadPanelPhase3 />)
+  const report = await screen.findByText(`Reported status: ${status === 'online' ? 'unknown' : status}`)
+  expect(report.previousElementSibling).toHaveAttribute('aria-hidden', 'true')
+  expect(report.previousElementSibling).toHaveTextContent(mark)
+  expect(screen.getByText('Presence unknown').previousElementSibling).toHaveTextContent('?')
+  expect(screen.getByText('Registered').previousElementSibling).toHaveAttribute('aria-hidden', 'true')
+})
+
+it('keeps stale and disconnected evidence visually separate from presence', async () => {
+  mockSnapshot([{ ...connection, last_heartbeat: now - 700 }])
+  render(<AgentSquadPanelPhase3 />)
+  expect((await screen.findByText(/over 10 min old/)).previousElementSibling).toHaveTextContent('◷')
+  expect(screen.getByText('Presence unknown').previousElementSibling?.querySelector('svg')).toBeNull()
+  mockSnapshot([{ ...connection, status: 'disconnected' }])
+  fireEvent.click(screen.getByText('refresh'))
+  expect((await screen.findByText(/Direct disconnect recorded/)).previousElementSibling).toHaveTextContent('×')
+  expect(screen.getByText('Presence unknown').previousElementSibling).toHaveAttribute('aria-hidden', 'true')
 })

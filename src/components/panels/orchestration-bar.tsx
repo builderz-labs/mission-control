@@ -5,7 +5,7 @@ import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
 import { apiFetch, ApiError } from '@/lib/api-client'
 import { PipelineTab } from './pipeline-tab'
-import { reportedStatus } from './agent-connection'
+import { ReportedStatus, reportedStatus } from './agent-connection'
 import { useAgentRows, useAgentScope } from './agent-scope'
 
 interface WorkflowTemplate {
@@ -584,15 +584,10 @@ function ScopedOrchestrationBar() {
                 <div
                   key={a.id}
                   className="flex flex-wrap items-center gap-1.5 px-2 py-1 rounded-md bg-secondary/50 text-xs"
-                  title={`${a.name} - ${a.role} - ${reportedStatus(a.status)}`}
                 >
-                  <span className={`w-1.5 h-1.5 rounded-full ${
-                    a.status === 'busy' ? 'bg-amber-500' :
-                    a.status === 'idle' ? 'bg-green-500' :
-                    a.status === 'error' ? 'bg-red-500' : 'bg-gray-500'
-                  }`} />
                   <span className="text-foreground font-medium">{a.name}</span>
-                  <span className="text-muted-foreground">{a.role} · {reportedStatus(a.status)}</span>
+                  <span className="text-muted-foreground">{a.role}</span>
+                  <ReportedStatus status={a.status} compact />
                 </div>
               ))}
             </div>

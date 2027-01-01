@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiFetch } from '@/lib/api-client'
 import type { Agent } from '@/store'
+import { ActivityIconMini, AgentIcon, GatewayIcon } from '@/components/dashboard/widget-primitives'
 
 export interface DirectConnection {
   id: number
@@ -71,27 +72,53 @@ export function useDirectConnections() {
   return { records, checked, refresh }
 }
 
-function directLabel(record?: DirectConnection) {
+function directEvidence(record?: DirectConnection) {
+  const unknown = { mark: '?', label: 'Direct connection unknown' }
   const now = Math.floor(Date.now() / 1000)
   const eventTime = record?.status === 'disconnected' ? record.updated_at : record?.last_heartbeat
   if (!eventTime || !Number.isSafeInteger(eventTime) || eventTime < 0 || eventTime > now) {
-    return 'Direct connection unknown'
+    return unknown
   }
   const time = new Date(eventTime * 1000).toLocaleString()
-  if (record?.status === 'disconnected') return `Direct disconnect recorded · ${time}`
-  if (record?.status !== 'connected' || !Number.isSafeInteger(record.created_at) || record.created_at <= 0 || eventTime < record.created_at) return 'Direct connection unknown'
+  if (record?.status === 'disconnected') return { mark: '×', label: `Direct disconnect recorded · ${time}` }
+  if (record?.status !== 'connected' || !Number.isSafeInteger(record.created_at) || record.created_at <= 0 || eventTime < record.created_at) return unknown
 
   // POST /api/connect seeds last_heartbeat at creation, before any follow-up.
   const event = eventTime > record.created_at ? 'Direct heartbeat' : 'Direct connection recorded'
-  return now - eventTime > freshnessSeconds
-    ? `${event} · over 10 min old · ${time}`
-    : `${event} · ${time}`
+  const stale = now - eventTime > freshnessSeconds
+  return {
+    mark: stale ? '◷' : <GatewayIcon />,
+    label: stale ? `${event} · over 10 min old · ${time}` : `${event} · ${time}`,
+  }
 }
 
 // The direct registration endpoint also writes "online" into the status
 // column. It is not a task report or a current presence signal.
 export function reportedStatus(status: string) {
-  return ['idle', 'busy', 'offline', 'error'].includes(status) ? status : 'unknown'
+  return status === 'idle' || status === 'busy' || status === 'offline' || status === 'error' ? status : 'unknown'
+}
+
+// Keep the squad's idle, busy, offline and error symbols separate from presence.
+const reportMarks = { idle: '○', busy: '~', offline: '−', error: '!', unknown: '?' }
+
+function AgentStatusLine({ mark, children }: { mark: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <span className="inline-flex min-w-0 items-start gap-1.5">
+      <span aria-hidden="true" className="inline-flex size-4 shrink-0 items-center justify-center font-mono text-sm font-bold leading-none">
+        {mark}
+      </span>
+      <span className="min-w-0 wrap-anywhere">{children}</span>
+    </span>
+  )
+}
+
+export function ReportedStatus({ status, compact = false }: { status: string; compact?: boolean }) {
+  const report = reportedStatus(status)
+  return (
+    <AgentStatusLine mark={reportMarks[report]}>
+      {compact ? report : `Reported status: ${report}`}
+    </AgentStatusLine>
+  )
 }
 
 export function AgentStatus({ agent, record }: { agent: Agent; record?: DirectConnection }) {
@@ -106,16 +133,19 @@ export function AgentStatus({ agent, record }: { agent: Agent; record?: DirectCo
     return () => clearTimeout(timer)
   }, [record])
 
+  const evidence = directEvidence(record)
   const age = Math.floor(Date.now() / 1000) - (record?.last_heartbeat ?? 0)
   const recent = record?.advanced && age >= 0 && age <= freshnessSeconds
   return (
     <div className="flex flex-col gap-1 text-xs text-foreground">
       <div className="flex flex-wrap gap-x-3">
-        <span>Registered</span>
-        <span>Reported status: {reportedStatus(agent.status)}</span>
+        <AgentStatusLine mark={<AgentIcon />}>Registered</AgentStatusLine>
+        <ReportedStatus status={agent.status} />
       </div>
-      <p>{directLabel(record)}</p>
-      <p>{recent ? 'Presence: recent direct heartbeat' : 'Presence unknown'}</p>
+      <AgentStatusLine mark={evidence.mark}>{evidence.label}</AgentStatusLine>
+      <AgentStatusLine mark={recent ? <ActivityIconMini /> : '?'}>
+        {recent ? 'Presence: recent direct heartbeat' : 'Presence unknown'}
+      </AgentStatusLine>
     </div>
   )
 }
