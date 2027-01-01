@@ -7,12 +7,12 @@ import { MODEL_CATALOG } from '@/lib/models'
 const api = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/api-client', () => ({ apiFetch: api }))
 vi.mock('next-intl', () => ({ useTranslations: () => (key: string) => key }))
-afterEach(() => { cleanup(); api.mockReset() })
+afterEach(() => { cleanup(); api.mockReset(); auth.currentUser = { id: 61, workspace_id: 1, tenant_id: 2 } })
 
 it('stages and cancels switches and saves the displayed draft only after confirmation', async () => {
   const puts: unknown[] = []
   api.mockImplementation(async (path, init) => {
-    if (!init.method && !path.includes('status')) return {}
+    if (!init.method && !path.includes('status')) return { agent: { id: 8, config: { model: { primary: 'sonnet', fallbacks: ['groq'] } } } }
     if (path.includes('status')) return { models: MODEL_CATALOG }
     if (init.method === 'PUT') { puts.push(JSON.parse(init.body)); return { gatewayWritten: false } }
     const { primary, ...config } = JSON.parse(init.body)
@@ -44,7 +44,7 @@ it('stages and cancels switches and saves the displayed draft only after confirm
 
 it('clears options and ignores late catalog and preview results when changing agents', async () => {
   const pending: Array<(value: unknown) => void> = []
-  api.mockImplementation((path, init) => !init.method && !path.includes('status') ? Promise.resolve({}) : new Promise(resolve => pending.push(resolve)))
+  api.mockImplementation((path, init) => !init.method && !path.includes('status') ? Promise.resolve({ agent: { id: Number(path.split('/').pop()) } }) : new Promise(resolve => pending.push(resolve)))
   const { rerender } = render(<ModelsTab agent={{ id: 1 }} />)
   await waitFor(() => expect(pending).toHaveLength(2))
   rerender(<ModelsTab agent={{ id: 2 }} />)
@@ -61,9 +61,9 @@ it('keeps preferences workspace-only when host preview is unavailable', async ()
   const put = vi.fn()
   api.mockImplementation(async (path, init) => {
     if (path.includes('status')) return { models: MODEL_CATALOG }
-    if (init.method === 'POST') throw new Error('Forbidden')
-    if (init.method === 'PUT') put(JSON.parse(init.body))
-    return {}
+    if (init.method === 'POST') throw Object.assign(new Error('Forbidden'), { status: 403 })
+    if (init.method === 'PUT') { put(JSON.parse(init.body)); return { gatewayWritten: false } }
+    return { agent: { id: 8 } }
   })
   render(<ModelsTab agent={{ id: 8 }} />)
   await screen.findByText(/Host preview unavailable/)
@@ -80,8 +80,8 @@ it('requires confirmation even when keeping saved preferences after an import co
   api.mockImplementation(async (path, init) => {
     if (path.includes('status')) return { models: MODEL_CATALOG }
     if (init.method === 'POST') return { route: { model: 'sonnet', runtime: 'direct', provider: 'anthropic', source: 'primary' } }
-    if (init.method === 'PUT') put(JSON.parse(init.body))
-    return {}
+    if (init.method === 'PUT') { put(JSON.parse(init.body)); return { gatewayWritten: false } }
+    return { agent: { id: 21, config: { _dispatchConflict: true, model: 'sonnet' } } }
   })
   render(<ModelsTab agent={{ id: 21, config: { _dispatchConflict: true, model: 'sonnet' } }} />)
   expect(screen.getByRole('alert')).toHaveTextContent('Dispatch is paused')
@@ -102,7 +102,7 @@ it('keeps long selections and override guidance readable outside single-line con
   api.mockImplementation(async (path, init) => {
     if (path.includes('status')) return { models: MODEL_CATALOG }
     if (init.method === 'POST') return { route: { model: override, source: 'dispatchModel', runtime: 'direct' } }
-    return {}
+    return { agent: { id: 8, config: { model: primary, dispatchModel: override } } }
   })
   render(<ModelsTab agent={{ id: 8, config: { model: primary, dispatchModel: override } }} />)
   expect(screen.getByLabelText('Task runtime')).toHaveDisplayValue('Default')
@@ -132,4 +132,118 @@ it('shows unsupported saved runtimes and keeps other edits on picker Escape', ()
   expect(input).toHaveValue('local/new')
   fireEvent.keyDown(screen.getByText('Cancel'), { key: 'Escape' })
   expect(runtime).toHaveValue('unsupported-long-runtime')
+})
+
+const auth = vi.hoisted(() => ({ currentUser: { id: 61, workspace_id: 1, tenant_id: 2 } }))
+vi.mock('@/store', () => ({ useMissionControl: (select: (state: typeof auth) => unknown) => select(auth) }))
+
+it('discards reversed previews for the same agent and shows both saved and proposed values', async () => {
+  const pending: Array<(value: unknown) => void> = []
+  api.mockImplementation((_, init) => init.method === 'POST' ? new Promise(resolve => pending.push(resolve)) : Promise.resolve({ models: [], agent: { id: 52, config: { dispatchRuntime: 'direct', dispatchModel: 'openai/gpt-5.4' } } }))
+  render(<ModelsTab agent={{ id: 52, config: { dispatchRuntime: 'direct', dispatchModel: 'openai/gpt-5.4' } }} />)
+  await waitFor(() => expect(pending).toHaveLength(1))
+  const runtime = screen.getByLabelText('Task runtime')
+  fireEvent.change(runtime, { target: { value: 'openclaw' } })
+  await waitFor(() => expect(pending).toHaveLength(2))
+  fireEvent.change(runtime, { target: { value: 'codex' } })
+  await waitFor(() => expect(pending).toHaveLength(3))
+  pending[2]({ route: { model: 'latest', runtime: 'codex', source: 'dispatchModel' } })
+  await screen.findByText(/latest/)
+  pending[1]({ route: { model: 'wrong-route' } })
+  pending[0]({ route: { model: 'old-route' } })
+  fireEvent.click(screen.getByText('Review changes'))
+  expect(screen.queryByText(/wrong-route|old-route/)).toBeNull()
+  expect(screen.getByText(/Saved · Direct API/)).toBeVisible()
+  expect(screen.getByText(/Proposed · Codex CLI/)).toBeVisible()
+  expect(screen.getByText(/existing conversations/i)).toBeVisible()
+  fireEvent.click(screen.getByText('Cancel'))
+  expect(runtime).toHaveValue('direct')
+  expect(api.mock.calls.some(([, init]) => init.method === 'PUT')).toBe(false)
+})
+
+it('recovers unsaved edits after failure and remount only in the same scope', async () => {
+  const agent = { id: 53, config: { dispatchModel: 'sonnet' } }
+  const save = vi.fn().mockRejectedValueOnce(new Error('private upstream text')).mockResolvedValue({ gatewayWritten: false })
+  api.mockImplementation(async (path, init) => {
+    if (path.includes('status')) return { models: MODEL_CATALOG }
+    if (init.method === 'PUT') return save()
+    if (init.method === 'POST') return { route: { model: 'test', source: 'primary' } }
+    return { agent }
+  })
+  const edit = () => fireEvent.change(screen.getByLabelText('Task model override'), { target: { value: 'local/private-edit' } })
+  const review = async () => {
+    await waitFor(() => expect(screen.getByText('Review changes')).toBeEnabled())
+    fireEvent.click(screen.getByText('Review changes'))
+  }
+  const first = render(<ModelsTab agent={agent} />)
+  edit()
+  await review()
+  fireEvent.click(screen.getByText('Apply changes'))
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Save failed/)
+  expect(screen.queryByText(/private upstream/)).toBeNull()
+  first.unmount()
+  const second = render(<ModelsTab agent={agent} />)
+  expect(screen.getByLabelText('Task model override')).toHaveValue('local/private-edit')
+  await review()
+  const apply = screen.getByText('Apply changes')
+  fireEvent.click(apply)
+  fireEvent.click(apply)
+  await screen.findByText('Saved to Mission Control only.')
+  expect(save).toHaveBeenCalledTimes(2)
+  edit()
+  fireEvent.change(screen.getByLabelText('Task model override'), { target: { value: 'other-draft' } })
+  auth.currentUser = { ...auth.currentUser, workspace_id: 3 }
+  second.rerender(<ModelsTab agent={agent} />)
+  expect(screen.queryByDisplayValue('other-draft')).toBeNull()
+})
+
+it('keeps new input when a delayed saved snapshot arrives and prevents silent preview failure downgrade', async () => {
+  let load!: (value: unknown) => void
+  api.mockImplementation((path, init) => {
+    if (path.includes('status')) return Promise.resolve({ models: MODEL_CATALOG })
+    if (init.method === 'POST') return Promise.reject(new Error('offline'))
+    return new Promise(resolve => { load = resolve })
+  })
+  render(<ModelsTab agent={{ id: 54 }} />)
+  fireEvent.change(screen.getByLabelText('Task model override'), { target: { value: 'local/mine' } })
+  load({ agent: { id: 54, config: { model: 'sonnet' } } })
+  await screen.findByText(/Host preview unavailable/)
+  expect(screen.getByLabelText('Task model override')).toHaveValue('local/mine')
+  expect(screen.getByText('Review changes')).toBeDisabled()
+  expect(screen.getByText('Retry preview')).toBeVisible()
+})
+
+it.each([true, false])('shows one receipt when apply settles before remount = %s', async before => {
+  let finish!: () => void
+  const agent = { id: 64, config: { dispatchRuntime: 'direct', dispatchModel: 'sonnet' } }
+  const put = vi.fn(() => new Promise(resolve => {
+    finish = () => {
+      agent.config.dispatchModel = 'local/new'
+      resolve({ gatewayWritten: false })
+    }
+  }))
+  api.mockImplementation(async (path, init) => {
+    if (path.includes('status')) return { models: MODEL_CATALOG }
+    if (init.method === 'PUT') return put()
+    if (init.method === 'POST') return { route: { model: 'test', source: 'dispatchModel' } }
+    return { agent }
+  })
+  const first = render(<ModelsTab agent={agent} />)
+  fireEvent.change(screen.getByLabelText('Task model override'), { target: { value: 'local/new' } })
+  await waitFor(() => expect(screen.getByText('Review changes')).toBeEnabled())
+  fireEvent.click(screen.getByText('Review changes'))
+  fireEvent.click(screen.getByText('Apply changes'))
+  first.unmount()
+  if (before) {
+    finish()
+    await new Promise(resolve => setTimeout(resolve, 0))
+  }
+  render(<ModelsTab agent={agent} />)
+  if (!before) {
+    expect(screen.getByText('saving')).toBeDisabled()
+    finish()
+  }
+  await screen.findByText('Saved to Mission Control only.')
+  expect(screen.getByText('Review changes')).toBeDisabled()
+  expect(put).toHaveBeenCalledOnce()
 })
