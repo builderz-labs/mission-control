@@ -4,6 +4,10 @@ import type { User } from './auth'
 type DB = Database.Database
 export function installThreads(db: DB) {
   db.exec(`
+    CREATE TABLE chat_send_ids (
+      workspace INTEGER NOT NULL, actor INTEGER NOT NULL, nonce TEXT NOT NULL,
+      conversation TEXT NOT NULL, message INTEGER NOT NULL, PRIMARY KEY(workspace,actor,nonce)
+    );
     CREATE TABLE chat_threads (
       id INTEGER PRIMARY KEY, workspace INTEGER NOT NULL, owner INTEGER NOT NULL,
       roster TEXT NOT NULL, UNIQUE(workspace, owner, roster)
@@ -17,7 +21,7 @@ export function installThreads(db: DB) {
       id INTEGER PRIMARY KEY AUTOINCREMENT, thread INTEGER NOT NULL REFERENCES chat_threads(id),
       sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, nonce TEXT NOT NULL,
       parent INTEGER REFERENCES chat_turns(id), state TEXT NOT NULL, created INTEGER DEFAULT (unixepoch()),
-      lease INTEGER DEFAULT (unixepoch()+120), reply TEXT, mode INTEGER NOT NULL, tools INTEGER DEFAULT 0, task INTEGER, run TEXT, decided_by INTEGER,
+      lease INTEGER DEFAULT (unixepoch()+120), reply TEXT, mode INTEGER NOT NULL, tools INTEGER DEFAULT 0, task INTEGER, run TEXT, decided_by INTEGER, decided_at INTEGER,
       UNIQUE(thread,sender,nonce)
     );
     CREATE TABLE chat_receipts (
@@ -112,7 +116,7 @@ export function history(db: DB, user: User, thread: number, before?: number, aft
     .get(thread) as { cursor: number }
   const rows = db
     .prepare(
-      `SELECT id,sender,recipient,body,state,created,parent,reply,tools,task,decided_by
+      `SELECT id,sender,recipient,body,state,created,parent,reply,tools,task,decided_by,decided_at
     ,seq FROM chat_turns x JOIN chat_changes c ON c.turn=x.id
     WHERE x.thread=? AND id<? AND seq>? ORDER BY ${after ? 'seq ASC' : 'id DESC'} LIMIT 101`,
     )
@@ -197,7 +201,7 @@ export function decide(db: DB, user: User, thread: number, id: number, action: '
   check(
     db
       .prepare(
-        'UPDATE chat_turns SET state=?,lease=unixepoch()+120,decided_by=? WHERE id=? AND thread=? AND state=?',
+        "UPDATE chat_turns SET state=?,lease=unixepoch()+120,decided_by=coalesce(decided_by,?),decided_at=coalesce(decided_at,unixepoch()) WHERE id=? AND thread=? AND state=? AND (state<>'approval' OR created+86400>unixepoch())",
       )
       .run(next, user.id, id, thread, previous).changes,
     'Decision already recorded or retry unsafe',
@@ -215,6 +219,9 @@ export function taskSource(db: DB, user: User, id: number) {
 // lack of a receipt is ambiguous and must never trigger automatic redelivery.
 export function recover(db: DB, user: User, thread: number) {
   member(db, user, thread)
+  db.prepare(
+    "UPDATE chat_turns SET state='expired' WHERE thread=? AND state='approval' AND created+86400<=unixepoch()",
+  ).run(thread)
   db.prepare(
     `UPDATE chat_turns SET state=CASE WHEN state='queued' THEN 'offline' ELSE 'unknown' END
     WHERE thread=? AND lease<unixepoch() AND state IN ('queued','sending','accepted','streaming')`,

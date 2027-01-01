@@ -35,12 +35,19 @@ vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn() } }))
 vi.mock('@/lib/mentions', () => ({ resolveMentionRecipients: () => ({ recipients: [], unresolved: [] }) }))
 import { GET, POST } from '@/app/api/chat/threads/route'
 import { POST as createTask } from '@/app/api/tasks/route'
-import { GET as legacy } from '@/app/api/chat/messages/route'
+import { GET as legacy, POST as legacySend } from '@/app/api/chat/messages/route'
 const db = new Database(':memory:')
 const dir = mkdtempSync(join(tmpdir(), 'mc-route-'))
 const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
 const sent: string[] = []
-const human = { id: 1, username: 'operator', authenticatedByProxy: true, role: 'operator', workspace_id: 1 }
+const human = {
+  id: 1,
+  tenant_id: 1,
+  username: 'operator',
+  authenticatedByProxy: true,
+  role: 'operator',
+  workspace_id: 1,
+}
 function post(body: unknown, handler = POST) {
   return handler(new NextRequest('http://fixture/', { method: 'POST', body: JSON.stringify(body) }))
 }
@@ -122,6 +129,9 @@ it('round trips a scoped message through the actual RPC client once and links a 
   const read = () => GET(new NextRequest('http://fixture/?thread=' + thread))
   const { rows } = await read().json()
   expect(rows).toMatchObject([{ reply: 'answer', state: 'replied' }])
+  const receipt = () =>
+    GET(new NextRequest('http://fixture/?thread=' + thread + '&nonce=' + input.nonce)).json()
+  expect((await receipt()).receipt).toBe(rows[0].id)
   const task = { title: 'Synthetic task', chat_turn_id: rows[0].id }
   f.user = { ...human, id: 2 }
   expect(read().status).toBe(403)
@@ -129,9 +139,10 @@ it('round trips a scoped message through the actual RPC client once and links a 
   f.user = { ...human, id: -1, agent_id: id, agent_name: 'Synthetic', authenticatedByProxy: false }
   for (const role of ['operator', 'admin']) {
     f.user = { ...f.user, role }
+    expect((await receipt()).receipt).toBeUndefined()
     expect((await read().json()).destinations).toEqual({})
     expect((await post({ action: 'open', agents: [id] })).status).toBe(403)
-    expect((await post({ action: 'approve', thread, id: rows[0].id })).status).toBe(403)
+    expect((await post({ action: 'approve', thread, id: rows[0].id, seq: rows[0].seq })).status).toBe(403)
   }
   expect(
     (await post({ ...input, parent: rows[0].id, recipient: 'u1', gateway: false, nonce: randomUUID() }))
@@ -159,4 +170,80 @@ it('paginates old workspace history from the newest message without losing the f
   const { messages } = await read()
   expect(messages[99].content).toBe('101')
   expect((await read('&before=' + messages[0].id)).messages).toMatchObject([{ content: '1' }])
+})
+
+it('binds original send IDs to the legacy operator, conversation and workspace', async () => {
+  f.user = human
+  const nonce = randomUUID()
+  const input = { nonce, conversation_id: 'sample', content: 'synthetic only', forward: false }
+  const first = await post(input, legacySend)
+  expect(first.status).toBe(201)
+  const { message } = await first.json()
+  expect((await post(input, legacySend)).status).toBe(409)
+  const receipt = async (conversation = 'sample') =>
+    (
+      await (
+        await legacy(new NextRequest('http://fixture/?conversation_id=' + conversation + '&nonce=' + nonce))
+      ).json()
+    ).receipt
+  expect(await receipt()).toBe(message.id)
+  expect(await receipt('elsewhere')).toBeUndefined()
+  f.user = { ...human, id: 2 }
+  expect(await receipt()).toBeUndefined()
+  f.user = { ...human, workspace_id: 2 }
+  expect(await receipt()).toBeUndefined()
+  f.user = human
+  expect(
+    (
+      await post(
+        { ...input, to: 'Synthetic', nonce: randomUUID(), forward: true, expectedBinding: 'obsolete' },
+        legacySend,
+      )
+    ).status,
+  ).toBe(422)
+})
+
+it('rejects a stale handoff revision and records only one human decision', async () => {
+  f.user = human
+  const first = (db.prepare("SELECT id FROM agents WHERE name='Synthetic'").get() as { id: number }).id
+  const second = Number(
+    db.prepare("INSERT INTO agents(name,role,workspace_id) VALUES('Second','test',1)").run().lastInsertRowid,
+  )
+  const { thread } = await (await post({ action: 'open', agents: [first, second] })).json()
+  const { id: parent } = await (
+    await post({
+      action: 'send',
+      thread,
+      recipient: 'a' + first,
+      body: 'review',
+      gateway: false,
+      nonce: randomUUID(),
+    })
+  ).json()
+  f.user = { ...human, id: -first, agent_id: first, agent_name: 'Synthetic', authenticatedByProxy: false }
+  const { id } = await (
+    await post({
+      action: 'send',
+      thread,
+      recipient: 'a' + second,
+      body: 'handoff',
+      gateway: true,
+      parent,
+      nonce: randomUUID(),
+    })
+  ).json()
+  f.user = human
+  const read = async () => (await GET(new NextRequest('http://fixture/?thread=' + thread)).json()).rows.at(-1)
+  const turn = await read()
+  const decline = { action: 'deny', thread, id, seq: turn.seq }
+  db.prepare('UPDATE chat_turns SET tools=1 WHERE id=?').run(id)
+  expect((await post(decline)).status).toBe(403)
+  const current = { ...decline, seq: (await read()).seq }
+  const result = await Promise.all([post(current), post(current)])
+  expect(result.map((r) => r.status).sort()).toEqual([200, 403])
+  expect(await read()).toMatchObject({
+    state: 'denied',
+    decided_by: human.id,
+    decided_at: expect.any(Number),
+  })
 })

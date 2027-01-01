@@ -199,3 +199,16 @@ describe('scoped chat', () => {
     expect(inbox(db, human)).toMatchObject([{ unread: 1 }])
   })
 })
+
+it('expires handoffs before approval even without a recovery poll', () => {
+  save(db, human, { thread, recipient: 'a1', nonce: 'ask', body: 'review', gateway: false })
+  save(db, bot(1), { thread, recipient: 'a2', nonce: 'handoff', body: 'review', gateway: true, parent: 1 })
+  db.exec('UPDATE chat_turns SET created=unixepoch()-86400 WHERE id=2')
+  expect(() => decide(db, human, thread, 2, 'approve')).toThrow()
+  recover(db, human, thread)
+  expect(history(db, human, thread).rows[1]).toMatchObject({
+    state: 'expired',
+    decided_by: null,
+    decided_at: null,
+  })
+})

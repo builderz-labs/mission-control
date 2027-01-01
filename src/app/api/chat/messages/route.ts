@@ -332,7 +332,24 @@ export async function GET(request: NextRequest) {
     }
     const countRow = db.prepare(countQuery).get(...countParams) as { total: number }
 
-    return NextResponse.json({ messages: parsed, total: countRow.total, page: Math.floor(offset / limit) + 1, limit })
+    const nonce = searchParams.get('nonce')
+    const receipt =
+      nonce && conversation_id
+        ? (
+            db
+              .prepare(
+                'SELECT message FROM chat_send_ids WHERE workspace=? AND actor=? AND conversation=? AND nonce=?',
+              )
+              .get(workspaceId, auth.user.id, conversation_id, nonce) as { message: number } | undefined
+          )?.message
+        : undefined
+    return NextResponse.json({
+      receipt,
+      messages: parsed,
+      total: countRow.total,
+      page: Math.floor(offset / limit) + 1,
+      limit,
+    })
   } catch (error) {
     logger.error({ err: error }, 'GET /api/chat/messages error')
     return NextResponse.json({ error: 'Failed to fetch messages' }, { status: 500 })
@@ -378,6 +395,14 @@ export async function POST(request: NextRequest) {
       )
     }
 
+    if (body.forward && body.expectedBinding !== undefined && !confinedTo) {
+      const bound = db
+        .prepare('SELECT session_key FROM agents WHERE name=? AND workspace_id=?')
+        .get(to, workspaceId) as { session_key?: string } | undefined
+      if (!bound?.session_key || bound.session_key !== body.expectedBinding)
+        return NextResponse.json({ error: 'Destination changed. Review before sending.' }, { status: 422 })
+    }
+
     // Scan content for injection when it will be forwarded to an agent
     if (body.forward && to) {
       const injectionReport = scanForInjection(content, { context: 'prompt' })
@@ -398,17 +423,44 @@ export async function POST(request: NextRequest) {
       VALUES (?, ?, ?, ?, ?, ?, ?)
     `)
 
-    const result = stmt.run(
-      conversation_id,
-      from,
-      to,
-      content,
-      message_type,
-      metadata ? JSON.stringify(metadata) : null,
-      workspaceId
-    )
-
-    const messageId = result.lastInsertRowid as number
+    const insert = () =>
+      Number(
+        stmt.run(
+          conversation_id,
+          from,
+          to,
+          content,
+          message_type,
+          metadata ? JSON.stringify(metadata) : null,
+          workspaceId,
+        ).lastInsertRowid,
+      )
+    const nonce = body.nonce
+    if (
+      nonce !== undefined &&
+      (typeof nonce !== 'string' || !/^[a-f0-9-]{36}$/i.test(nonce) || auth.user.id <= 0)
+    ) {
+      return NextResponse.json({ error: 'Invalid send ID' }, { status: 400 })
+    }
+    const messageId = nonce
+      ? db
+          .transaction(() => {
+            if (
+              db
+                .prepare('SELECT 1 FROM chat_send_ids WHERE workspace=? AND actor=? AND nonce=?')
+                .get(workspaceId, auth.user.id, nonce)
+            )
+              return null
+            const id = insert()
+            db.prepare(
+              'INSERT INTO chat_send_ids(workspace,actor,nonce,conversation,message) VALUES(?,?,?,?,?)',
+            ).run(workspaceId, auth.user.id, nonce, conversation_id, id)
+            return id
+          })
+          .immediate()
+      : insert()
+    if (!messageId)
+      return NextResponse.json({ error: 'Send already recorded. Check history.' }, { status: 409 })
 
     let forwardInfo: ForwardInfo | null = null
 
@@ -498,7 +550,8 @@ export async function POST(request: NextRequest) {
           openclawAgentId = null
         }
 
-        if (sessionKey?.toLowerCase().includes(':mc-thread:')) {
+        const expected = confinedTo ? undefined : body.expectedBinding ?? (body.nonce ? body.sessionKey : undefined)
+        if ((expected !== undefined && sessionKey !== expected) || sessionKey?.toLowerCase().includes(':mc-thread:')) {
           sessionKey = null
           openclawAgentId = null
         }

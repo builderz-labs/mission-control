@@ -2,7 +2,6 @@
 
 import { useRef, useEffect, useState, useCallback } from 'react'
 import { useMissionControl, ChatMessage } from '@/store'
-import { apiFetch } from '@/lib/api-client'
 import { MessageBubble } from './message-bubble'
 import { Button } from '@/components/ui/button'
 
@@ -48,7 +47,7 @@ function isGroupedWithPrevious(messages: ChatMessage[], index: number): boolean 
 }
 
 export function MessageList() {
-  const { chatMessages, activeConversation, isSendingMessage, updatePendingMessage, removePendingMessage, addChatMessage } = useMissionControl()
+  const { chatMessages, activeConversation, isSendingMessage, removePendingMessage } = useMissionControl()
   const bottomRef = useRef<HTMLDivElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const [showNewMessages, setShowNewMessages] = useState(false)
@@ -93,36 +92,6 @@ export function MessageList() {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
     setShowNewMessages(false)
   }, [])
-
-  // Retry a failed message
-  const handleRetry = async (msg: ChatMessage) => {
-    updatePendingMessage(msg.id, { pendingStatus: 'sending' })
-
-    try {
-      // apiFetch throws on non-2xx and network failure; the original code
-      // marked the message failed in both the non-ok branch and the catch,
-      // so a single catch below reproduces that graceful degradation.
-      const data = await apiFetch<{ message?: ChatMessage }>('/api/chat/messages', {
-        method: 'POST',
-        body: JSON.stringify({
-          from: msg.from_agent,
-          to: msg.to_agent,
-          content: msg.content,
-          conversation_id: msg.conversation_id,
-          message_type: msg.message_type,
-          forward: true,
-        }),
-      })
-
-      if (data.message) {
-        // Remove temp message and add real one
-        removePendingMessage(msg.id)
-        addChatMessage(data.message)
-      }
-    } catch {
-      updatePendingMessage(msg.id, { pendingStatus: 'failed' })
-    }
-  }
 
   if (!activeConversation) {
     return (
@@ -187,13 +156,6 @@ export function MessageList() {
                   />
                   <div className="flex items-center gap-2 px-3 pb-2">
                     <span className="text-[10px] text-red-400">Failed to send</span>
-                    <Button
-                      onClick={() => handleRetry(msg)}
-                      variant="link"
-                      className="text-[10px] text-primary h-auto p-0"
-                    >
-                      Retry
-                    </Button>
                     <Button
                       onClick={() => removePendingMessage(msg.id)}
                       variant="ghost"

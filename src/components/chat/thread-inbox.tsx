@@ -1,8 +1,9 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import { DraftBook, useDraft } from './chat-drafts'
 import { AgentAvatar } from '@/components/ui/agent-avatar'
-import { apiFetch } from '@/lib/api-client'
+import { apiFetch, ApiError } from '@/lib/api-client'
 
 type Agent = { id: number; name: string }
 type Thread = { id: number; roster: string; unread: number }
@@ -16,9 +17,13 @@ type Turn = {
   reply?: string
   tools: number
   task?: number
+  decided_by?: number
+  decided_at?: number
+  seq: number
   parent?: number
 }
 type Page = {
+  receipt?: number
   destinations: Record<string, string | null>
   threads: Thread[]
   rows: Turn[]
@@ -40,7 +45,8 @@ const states: Record<string, string> = {
   replied: 'Replied',
   unknown: 'Delivery uncertain · Check the session before sending again',
   approval: 'Needs your approval',
-  denied: 'Declined',
+  denied: 'Handoff declined',
+  expired: 'Handoff expired',
   blocked: 'Saved · Forwarding blocked',
   interrupted: 'Reply interrupted',
 }
@@ -50,11 +56,13 @@ const field =
   'w-full min-w-0 rounded-md bg-secondary p-2 text-sm focus-visible:outline-2 focus-visible:outline-primary'
 function merge(current: Turn[], updates: Turn[]) {
   const turns = new Map(current.map((t) => [t.id, t]))
-  for (const turn of updates) turns.set(turn.id, turn)
+  for (const turn of updates)
+    if ((turns.get(turn.id)?.seq ?? 0) <= turn.seq || !turn.seq) turns.set(turn.id, turn)
   return Array.from(turns.values()).sort((a, b) => a.id - b.id)
 }
 
-export function ThreadInbox({ sessions }: { sessions: () => void }) {
+export function ThreadInbox({ sessions, book }: { sessions: () => void; book?: DraftBook }) {
+  const [local] = useState(() => new DraftBook())
   const [agents, setAgents] = useState<Agent[]>([])
   const [threads, setThreads] = useState<Thread[]>([])
   const [active, setActive] = useState<number>()
@@ -79,7 +87,10 @@ export function ThreadInbox({ sessions }: { sessions: () => void }) {
   }, [])
   useEffect(() => {
     let live = true
+    let loading = false
     async function load() {
+      if (loading) return
+      loading = true
       try {
         const data = await apiFetch<Page>(endpoint)
         if (live) {
@@ -88,6 +99,8 @@ export function ThreadInbox({ sessions }: { sessions: () => void }) {
         }
       } catch {
         if (live) setUnavailable(true)
+      } finally {
+        loading = false
       }
     }
     void load()
@@ -157,15 +170,17 @@ export function ThreadInbox({ sessions }: { sessions: () => void }) {
                 }
               >
                 <AgentAvatar name={title} size="sm" />
-                <span className="min-w-0 flex-1 text-sm font-semibold [overflow-wrap:anywhere]">{title}</span>
-                {t.unread > 0 && (
-                  <span
-                    className="rounded-full bg-primary px-2 text-xs text-primary-foreground"
-                    aria-label={t.unread + ' unread'}
-                  >
-                    {t.unread}
-                  </span>
-                )}
+                <span className="min-w-0 flex-1 text-sm font-semibold [overflow-wrap:anywhere]">
+                  {title}
+                  {t.unread > 0 && (
+                    <span
+                      className="mt-1 block w-fit rounded-full bg-primary px-2 text-xs text-primary-foreground"
+                      aria-label={t.unread + ' unread'}
+                    >
+                      {t.unread} unread
+                    </span>
+                  )}
+                </span>
               </button>
             )
           })}
@@ -217,6 +232,7 @@ export function ThreadInbox({ sessions }: { sessions: () => void }) {
       {selected ? (
         <div hidden={listOnly} className="min-w-0 flex-1">
           <Conversation
+            book={book ?? local}
             key={selected.id}
             thread={selected.id}
             ids={JSON.parse(selected.roster)}
@@ -242,6 +258,7 @@ export function ThreadInbox({ sessions }: { sessions: () => void }) {
 }
 
 type Props = {
+  book: DraftBook
   thread: number
   ids: number[]
   name: (key: string) => string
@@ -249,11 +266,13 @@ type Props = {
   visible: boolean
   changed: () => void
 }
-function Conversation({ thread, ids, name, back, visible, changed }: Props) {
+function Conversation({ book, thread, ids, name, back, visible, changed }: Props) {
   const [rows, setRows] = useState<Turn[]>([])
   const [more, setMore] = useState(false)
-  const [draft, setDraft] = useState('')
-  const [recipient, setRecipient] = useState(ids.length === 1 ? 'a' + ids[0] : '')
+  const key = 'thread:' + thread
+  const { text: draft, recipient = ids.length === 1 ? 'a' + ids[0] : '', nonce } = useDraft(book, key)
+  const [lastSync, setLastSync] = useState('')
+  const [receipt, setReceipt] = useState('')
   const [routes, setRoutes] = useState<Record<string, string | null>>({})
   const [staged, setStaged] = useState('')
   const gateway = Boolean(staged)
@@ -261,11 +280,51 @@ function Conversation({ thread, ids, name, back, visible, changed }: Props) {
   const [pending, setPending] = useState(false)
   const [failure, setFailure] = useState('')
   const [offline, setOffline] = useState(false)
-  const [choice, setChoice] = useState<{ id: number; action: string; destination?: string | null }>()
+  const [choice, setChoice] = useState<{
+    id: number
+    action: string
+    seq?: number
+    destination?: string | null
+  }>()
   const [title, setTitle] = useState('')
   const [revision, setRevision] = useState(0)
   const scroll = useRef<HTMLDivElement>(null)
-  const nonce = useRef('')
+
+  const opener = useRef<HTMLElement | null>(null)
+  const confirmation = useRef<HTMLFormElement>(null)
+  function cancel() {
+    setChoice(undefined)
+    opener.current?.focus()
+  }
+  useEffect(() => {
+    if (!visible) {
+      setStaged('')
+      setChoice(undefined)
+    }
+  }, [visible])
+  useEffect(() => {
+    if (!choice) return
+    const row = rows.find((t) => t.id === choice.id)
+    if (
+      !row ||
+      (choice.action === 'task'
+        ? row.task
+        : row.seq !== choice.seq || row.state !== (choice.action === 'retry' ? 'offline' : 'approval'))
+    ) {
+      setChoice(undefined)
+      if (!busy.current) setFailure('This message changed. Review the current status.')
+    }
+  }, [choice, rows])
+  useEffect(() => {
+    if (!choice) return
+    const form = confirmation.current
+    form?.querySelector<HTMLElement>('input,p')?.focus()
+    const dismiss = (e: PointerEvent) => {
+      if (!busy.current && !form?.contains(e.target as Node)) setChoice(undefined)
+    }
+    document.addEventListener('pointerdown', dismiss)
+    return () => document.removeEventListener('pointerdown', dismiss)
+  }, [choice])
   const cursor = useRef(0)
   const unread = useRef(new Set<number>())
   const pinned = useRef(true)
@@ -282,8 +341,21 @@ function Conversation({ thread, ids, name, back, visible, changed }: Props) {
       try {
         if (document.hidden) return
         const after = cursor.current
-        const page = await apiFetch<Page>(endpoint + '?thread=' + thread + (after ? '&after=' + after : ''))
+        const page = await apiFetch<Page>(
+          endpoint +
+            '?thread=' +
+            thread +
+            (after ? '&after=' + after : '') +
+            (nonce ? '&nonce=' + nonce : ''),
+        )
         if (!live) return
+        setLastSync(new Date().toLocaleTimeString())
+        if (nonce && page.receipt && book.get(key).nonce === nonce) {
+          book.resolve(key, nonce)
+          setStaged('')
+          setFailure('')
+          setReceipt('Saved as message #' + page.receipt + '. Check history for delivery.')
+        }
         setOffline(false)
         setRoutes(page.destinations)
         if (!after) setMore(page.more)
@@ -314,7 +386,7 @@ function Conversation({ thread, ids, name, back, visible, changed }: Props) {
       live = false
       clearTimeout(timer)
     }
-  }, [thread, revision, visible])
+  }, [thread, revision, visible, book, key, nonce])
   useEffect(() => {
     if (visible && pinned.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
   }, [rows, visible])
@@ -335,31 +407,36 @@ function Conversation({ thread, ids, name, back, visible, changed }: Props) {
     }
   }
   const destination = routes[recipient]
-  const stale = gateway && (!destination || destination !== staged)
+  const stale = gateway && (offline || !destination || destination !== staged)
   async function submit() {
-    if (busy.current || stale || !draft.trim() || !recipient) return
+    if (busy.current || book.get(key).nonce || stale || !draft.trim() || !recipient) return
     busy.current = true
     setPending(true)
     setFailure('')
     pinned.current = true
+    const sendId = crypto.randomUUID()
     try {
-      nonce.current ||= crypto.randomUUID()
+      setReceipt('')
+      book.update(key, { nonce: sendId })
       const request = post({
         action: 'send',
         thread,
         recipient,
         body: draft,
-        nonce: nonce.current,
+        nonce: sendId,
         gateway,
         destination: gateway ? staged : undefined,
       })
-      setRevision((r) => r + 1)
       await request
-      setDraft('')
+      book.resolve(key, sendId)
       setStaged('')
-      nonce.current = ''
-    } catch {
-      setFailure('Send unconfirmed. Retry unchanged to reuse this send ID.')
+    } catch (error) {
+      if (book.get(key).nonce !== sendId) return
+      if (error instanceof ApiError && [400, 403, 422, 429].includes(error.status)) {
+        setStaged('')
+        book.update(key, { nonce: undefined })
+        setFailure('Message rejected. Draft retained. Review recipient and access.')
+      } else setFailure('Send unconfirmed. Checking the original send ID.')
     } finally {
       busy.current = false
       setPending(false)
@@ -369,6 +446,7 @@ function Conversation({ thread, ids, name, back, visible, changed }: Props) {
   }
   async function confirm() {
     if (!choice || busy.current) return
+    if (choice.action === 'task' && !title.trim()) return
     busy.current = true
     setPending(true)
     setFailure('')
@@ -381,7 +459,8 @@ function Conversation({ thread, ids, name, back, visible, changed }: Props) {
       else await post({ ...choice, thread })
       setChoice(undefined)
     } catch {
-      setFailure('Action unconfirmed. Check the message status.')
+      setChoice(undefined)
+      setFailure('Action unconfirmed or already decided. Refreshing status without resubmitting.')
     } finally {
       busy.current = false
       setPending(false)
@@ -397,9 +476,10 @@ function Conversation({ thread, ids, name, back, visible, changed }: Props) {
             ← Back
           </button>
         )}
-        <h2 className="min-w-0 flex-1 font-semibold [overflow-wrap:anywhere]">
+        <h2 className="min-w-0 flex-1 basis-36 font-semibold [overflow-wrap:anywhere]">
           {ids.map((n) => name('a' + n)).join(', ')}
         </h2>
+        {lastSync && <span className="text-xs text-foreground/80">Last sync {lastSync}</span>}
         {offline && (
           <span role="status" className="text-sm">
             Reconnecting…
@@ -448,14 +528,37 @@ function Conversation({ thread, ids, name, back, visible, changed }: Props) {
                 </div>
               )}
               <p className="my-1 whitespace-pre-wrap text-sm leading-relaxed">{t.body}</p>
-              <div className="flex flex-wrap items-center gap-1">
-                <span className="mr-2 text-xs text-muted-foreground">{states[t.state] || t.state}</span>
+              <div
+                className="flex flex-wrap items-center gap-1"
+                onClickCapture={(e) => {
+                  if (e.target instanceof HTMLButtonElement) opener.current = e.target
+                }}
+              >
+                <span className="mr-2 text-xs text-foreground/80">{states[t.state] || t.state}</span>
+                {t.decided_by && t.decided_at && (
+                  <span className="text-xs">
+                    {t.parent ? (t.state === 'denied' ? 'Declined' : 'Handoff approved') : 'Retry requested'}{' '}
+                    by operator #{t.decided_by} · {new Date(t.decided_at * 1000).toLocaleString()}
+                  </span>
+                )}
+                {t.state === 'unknown' && (
+                  <button
+                    className={button}
+                    onClick={() => {
+                      setRevision((r) => r + 1)
+                    }}
+                  >
+                    Check status
+                  </button>
+                )}
                 {t.state === 'offline' && (
                   <button
                     className={button}
-                    onClick={() => setChoice({ id: t.id, action: 'retry', destination: routes[t.recipient] })}
+                    onClick={() =>
+                      setChoice({ id: t.id, action: 'retry', seq: t.seq, destination: routes[t.recipient] })
+                    }
                   >
-                    Retry
+                    Retry to {name(t.recipient)}
                   </button>
                 )}
                 {t.state === 'approval' &&
@@ -467,6 +570,7 @@ function Conversation({ thread, ids, name, back, visible, changed }: Props) {
                         setChoice({
                           id: t.id,
                           action,
+                          seq: t.seq,
                           destination: action === 'deny' ? undefined : routes[t.recipient],
                         })
                       }
@@ -479,19 +583,29 @@ function Conversation({ thread, ids, name, back, visible, changed }: Props) {
                     Task #{t.task}
                   </a>
                 ) : (
-                  <button
-                    className={button}
-                    onClick={() => {
-                      setTitle('')
-                      setChoice({ id: t.id, action: 'task' })
-                    }}
-                  >
-                    Create task
-                  </button>
+                  t.state !== 'approval' && (
+                    <button
+                      className={button}
+                      aria-expanded={choice?.id === t.id && choice.action === 'task'}
+                      onClick={() => {
+                        setTitle('')
+                        setChoice({ id: t.id, action: 'task' })
+                      }}
+                    >
+                      + Task
+                    </button>
+                  )
                 )}
               </div>
               {choice?.id === t.id && (
                 <form
+                  ref={confirmation}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape' && !busy.current) {
+                      e.preventDefault()
+                      cancel()
+                    }
+                  }}
                   className="my-2 border-l-2 border-primary pl-3 text-sm"
                   onSubmit={(e) => {
                     e.preventDefault()
@@ -511,21 +625,22 @@ function Conversation({ thread, ids, name, back, visible, changed }: Props) {
                       Only this title will be shared. Workspace routing and sync apply.
                     </label>
                   ) : (
-                    <p>
+                    <p tabIndex={-1}>
                       {choice.action === 'deny'
-                        ? 'Decline this handoff?'
+                        ? 'Decline the handoff to ' + name(t.recipient) + '?'
                         : !choice.destination || routes[t.recipient] !== choice.destination
                           ? 'No matching OpenClaw binding. Review the destination before retrying.'
                           : (choice.action === 'approve' ? 'Handoff to ' : 'Retry delivery to ') +
                             name(t.recipient) +
                             ' via OpenClaw · ' +
                             choice.destination +
-                            '? This applies only to the message above.'}
+                            '? This forwards only the message above. It cannot approve execution.'}
                     </p>
                   )}
                   <button
                     disabled={
                       pending ||
+                      (offline && choice.action !== 'task') ||
                       (choice.action === 'task' && !title.trim()) ||
                       (['retry', 'approve'].includes(choice.action) &&
                         (!choice.destination || choice.destination !== routes[t.recipient]))
@@ -540,13 +655,13 @@ function Conversation({ thread, ids, name, back, visible, changed }: Props) {
                           ? 'Create workspace task'
                           : 'Confirm retry'}
                   </button>
-                  <button type="button" className={button} onClick={() => setChoice(undefined)}>
+                  <button type="button" className={button} disabled={pending} onClick={cancel}>
                     Cancel
                   </button>
                 </form>
               )}
               {t.tools > 0 && (
-                <details className="mc-operation my-2 border-l border-border pl-3 text-xs text-muted-foreground">
+                <details className="mc-operation my-2 border-l border-border pl-3 text-xs text-foreground/80">
                   <summary className="cursor-pointer">Tool activity ({t.tools})</summary>
                   <p>Tool starts recorded. Names, inputs and results withheld.</p>
                 </details>
@@ -568,13 +683,37 @@ function Conversation({ thread, ids, name, back, visible, changed }: Props) {
           void submit()
         }}
       >
+        {nonce && !pending && (
+          <div role="status" className="text-sm">
+            Unconfirmed. No automatic resend.
+            <button type="button" className={button} onClick={() => setRevision((r) => r + 1)}>
+              Check status
+            </button>
+            <button
+              type="button"
+              className={button}
+              onClick={() => {
+                setStaged('')
+                book.update(key, { nonce: undefined })
+                setFailure('Previous delivery unknown. Sending again may duplicate it.')
+              }}
+            >
+              Edit as new message
+            </button>
+          </div>
+        )}
+        {receipt && (
+          <p role="status" className="text-sm">
+            {receipt}
+          </p>
+        )}
         {failure && (
           <p role="alert" className="text-sm">
             {failure}
           </p>
         )}
         <fieldset
-          disabled={pending}
+          disabled={pending || !!nonce}
           className="flex min-w-0 flex-wrap items-center gap-2 [overflow-wrap:anywhere]"
         >
           {ids.length > 1 && (
@@ -584,9 +723,8 @@ function Conversation({ thread, ids, name, back, visible, changed }: Props) {
               className={field}
               value={recipient}
               onChange={(e) => {
-                nonce.current = ''
                 setStaged('')
-                setRecipient(e.target.value)
+                book.update(key, { recipient: e.target.value })
               }}
             >
               <option value="">Choose recipient</option>
@@ -605,8 +743,7 @@ function Conversation({ thread, ids, name, back, visible, changed }: Props) {
             maxLength={6000}
             value={draft}
             onChange={(e) => {
-              nonce.current = ''
-              setDraft(e.target.value)
+              book.update(key, { text: e.target.value })
             }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -615,7 +752,7 @@ function Conversation({ thread, ids, name, back, visible, changed }: Props) {
               }
             }}
           />
-          <p role="status" className="w-full text-xs text-muted-foreground [overflow-wrap:anywhere]">
+          <p role="status" className="w-full text-xs text-foreground/80 [overflow-wrap:anywhere]">
             {!recipient
               ? 'Choose a recipient for your next message.'
               : stale
@@ -630,7 +767,6 @@ function Conversation({ thread, ids, name, back, visible, changed }: Props) {
               disabled={!gateway && !destination}
               checked={gateway}
               onChange={(e) => {
-                nonce.current = ''
                 setStaged(e.target.checked ? destination || '' : '')
               }}
             />

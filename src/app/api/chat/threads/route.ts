@@ -21,6 +21,7 @@ import { deliver, destinations } from '@/lib/thread-delivery'
 
 const id = z.number().int().positive().safe()
 const query = z.object({
+  nonce: z.string().uuid().optional(),
   thread: z.coerce.number().int().positive().optional(),
   before: z.coerce.number().int().positive().optional(),
   after: z.coerce.number().int().nonnegative().optional(),
@@ -45,6 +46,7 @@ const command = z.discriminatedUnion('action', [
       action: z.enum(['approve', 'deny', 'retry']),
       thread: id,
       id,
+      seq: id,
       destination: z.string().optional(),
     })
     .strict(),
@@ -62,7 +64,7 @@ export function GET(request: NextRequest) {
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
   const parsed = query.safeParse(Object.fromEntries(request.nextUrl.searchParams))
   if (!parsed.success) return NextResponse.json({ error: 'Invalid cursor' }, { status: 400 })
-  const { thread, before, after } = parsed.data
+  const { thread, before, after, nonce } = parsed.data
   try {
     const db = getDatabase()
     const user = auth.user
@@ -73,6 +75,13 @@ export function GET(request: NextRequest) {
       ...(thread
         ? {
             ...history(db, user, thread, before, after),
+            receipt: nonce
+              ? (
+                  db
+                    .prepare('SELECT id FROM chat_turns WHERE thread=? AND sender=? AND nonce=?')
+                    .get(thread, identity(user), nonce) as { id: number } | undefined
+                )?.id
+              : undefined,
             destinations:
               isConfinedAgent(user) || user.agent_id ? {} : destinations(db, user.workspace_id, thread),
           }
@@ -135,6 +144,13 @@ export async function POST(request: NextRequest) {
           const { id, fresh } = save(db, user, input)
           return { id, dispatch: fresh && input.gateway && !agent, target: input.destination }
         }
+        member(db, user, input.thread)
+        check(
+          db
+            .prepare('SELECT 1 FROM chat_changes WHERE thread=? AND turn=? AND seq=?')
+            .get(input.thread, input.id, input.seq),
+          'Message changed. Review before deciding.',
+        )
         decide(db, user, input.thread, input.id, input.action)
         return { id: input.id, dispatch: input.action !== 'deny', target: input.destination }
       })

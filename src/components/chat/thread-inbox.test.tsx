@@ -1,9 +1,10 @@
+import { DraftBook } from './chat-drafts'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { ThreadInbox } from './thread-inbox'
 import { apiFetch } from '@/lib/api-client'
 
-vi.mock('@/lib/api-client', () => ({ apiFetch: vi.fn() }))
+vi.mock('@/lib/api-client', () => ({ apiFetch: vi.fn(), ApiError: class extends Error {} }))
 const page = {
   threads: [
     { id: 1, roster: '[1]', unread: 0 },
@@ -156,4 +157,69 @@ it('pauses a staged send when the bound destination changes', async () => {
   } finally {
     vi.useRealTimers()
   }
+})
+
+it('restores exact text only in the original conversation and drops staged forwarding', async () => {
+  render(<ThreadInbox sessions={() => {}} />)
+  fireEvent.click((await screen.findAllByRole('button', { name: /Atlas/ }))[0])
+  const toggle = await screen.findByRole('checkbox')
+  await waitFor(() => expect(toggle).toBeEnabled())
+  fireEvent.click(toggle)
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: '  private draft\n' } })
+  fireEvent.click(screen.getAllByRole('button', { name: /Mira/ })[0])
+  expect(screen.getByRole('textbox')).toHaveValue('')
+  fireEvent.click(screen.getAllByRole('button', { name: /Atlas/ })[0])
+  expect(screen.getByRole('textbox')).toHaveValue('  private draft\n')
+  expect(screen.getByRole('checkbox')).not.toBeChecked()
+})
+
+it('reconciles an accepted send after a panel switch using only the original receipt', async () => {
+  const book = new DraftBook()
+  let receipt = ''
+  vi.mocked(apiFetch).mockImplementation(async (url, options) => {
+    if (url === '/api/agents') return { agents }
+    if (options?.body) {
+      requests.push(JSON.parse(String(options.body)))
+      throw new Error('dropped acknowledgement')
+    }
+    return { ...page, receipt: receipt && url.includes('nonce=' + receipt) ? 42 : undefined }
+  })
+  const panel = <ThreadInbox sessions={() => {}} book={book} />
+  const first = render(panel)
+  fireEvent.click((await screen.findAllByRole('button', { name: /Atlas/ }))[0])
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'keep this' } })
+  fireEvent.click(screen.getByText('Send to inbox'))
+  await screen.findByText(/No automatic resend/)
+  expect(screen.getByRole('textbox')).toHaveValue('keep this')
+  first.unmount()
+  receipt = String(requests[0].nonce)
+  render(panel)
+  fireEvent.click((await screen.findAllByRole('button', { name: /Atlas/ }))[0])
+  await screen.findByText(/Saved as message #42/)
+  expect(screen.getByRole('textbox')).toHaveValue('')
+  expect(requests).toHaveLength(1)
+})
+
+it('mobile Back keeps text but discards a staged route', async () => {
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(private resize: (e: unknown[]) => void) {}
+      observe() {
+        this.resize([{ contentRect: { width: 320 } }])
+      }
+      disconnect() {}
+    },
+  )
+  render(<ThreadInbox sessions={() => {}} />)
+  const atlas = (await screen.findAllByRole('button', { name: /Atlas/ }))[0]
+  fireEvent.click(atlas)
+  const toggle = await screen.findByRole('checkbox')
+  await waitFor(() => expect(toggle).toBeEnabled())
+  fireEvent.click(toggle)
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'stay' } })
+  fireEvent.click(screen.getByText(/Back/))
+  fireEvent.click(atlas)
+  expect(screen.getByRole('textbox')).toHaveValue('stay')
+  expect(toggle).not.toBeChecked()
 })
