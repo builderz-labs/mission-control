@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect } from 'react'
 import { useMissionControl } from '@/store'
+import { attempted, disconnectApprovals, receiveResolution, rejectApproval } from '@/lib/exec-approval-decision'
 import { normalizeModel } from '@/lib/utils'
 import { buildGatewayPathFallbackUrls, buildGatewayWebSocketUrl } from '@/lib/gateway-url'
 import {
@@ -53,6 +54,13 @@ interface GatewayMessage {
 }
 
 // Shared websocket singleton state across hook mounts.
+let approvalSource = 0
+let approvalGatewayGeneration = 0
+const approvalHandshakes = new WeakMap<WebSocket, { id: string; scope: number; confirmed: boolean }>()
+function acceptsApprovals(ws: WebSocket) {
+  const handshake = approvalHandshakes.get(ws)
+  return ws === wsRef.current && handshake?.confirmed && handshake.scope === useMissionControl.getState().approvalScope
+}
 const wsRef: { current: WebSocket | null } = { current: null }
 const reconnectTimeoutRef: { current: NodeJS.Timeout | undefined } = { current: undefined }
 const pingIntervalRef: { current: NodeJS.Timeout | undefined } = { current: undefined }
@@ -90,7 +98,6 @@ export function useWebSocket() {
     addNotification,
     updateAgent,
     addExecApproval,
-    updateExecApproval,
   } = useMissionControl()
 
   const isNonRetryableGatewayError = useCallback((message: string, error?: GatewayFrame['error']): boolean => {
@@ -285,6 +292,8 @@ export function useWebSocket() {
       }
     }
     log.info('Sending connect handshake')
+    const handshake = approvalHandshakes.get(ws)
+    if (handshake) handshake.id = connectRequest.id
     ws.send(JSON.stringify(connectRequest))
   }, [])
 
@@ -379,8 +388,19 @@ export function useWebSocket() {
       return
     }
 
+    if (frame.type === 'res' && frame.id?.startsWith('ea-')) {
+      if (acceptsApprovals(ws) && !frame.ok) rejectApproval(frame.id, frame.error?.code)
+      // RPC acceptance alone says nothing about the final decision.
+      return
+    }
+
     // Handle connect response (handshake success)
     if (frame.type === 'res' && frame.ok && !handshakeCompleteRef.current) {
+      const handshake = approvalHandshakes.get(ws)
+      if (handshake?.id && frame.id === handshake.id) {
+        handshake.confirmed = true
+        if (acceptsApprovals(ws)) useMissionControl.setState({ approvalReconnectRequired: false })
+      }
       log.info('Handshake complete')
       handshakeCompleteRef.current = true
       reconnectAttemptsRef.current = 0
@@ -599,8 +619,14 @@ export function useWebSocket() {
         // Exec approval request from gateway (supports both event name variants)
         const a = frame.payload
         const request = a?.request || a // reference UI nests under .request
-        if (a?.id) {
+        if (!acceptsApprovals(ws) || !handshakeCompleteRef.current) return
+        if (typeof a?.id === 'string' && a.id.trim() && a.id === a.id.trim()) {
+          const expiresAt = a.expiresAtMs ?? a.expiresAt
+          const createdAt = a.createdAtMs ?? a.createdAt
           addExecApproval({
+            source: approvalSource,
+            gatewayGeneration: approvalGatewayGeneration,
+            gatewayCreatedAt: Number.isFinite(createdAt),
             id: a.id,
             sessionId: request?.sessionKey || a.sessionId || '',
             agentName: request?.agentId || a.agentName,
@@ -610,10 +636,11 @@ export function useWebSocket() {
             cwd: request?.cwd || a.cwd,
             host: request?.host || a.host,
             resolvedPath: request?.resolvedPath || a.resolvedPath,
-            risk: a.risk || 'medium',
-            createdAt: a.createdAtMs || a.createdAt || Date.now(),
-            expiresAt: a.expiresAtMs || a.expiresAt,
-            status: 'pending',
+            risk: ['low', 'medium', 'high', 'critical'].includes(a.risk) ? a.risk : 'medium',
+            createdAt: Number.isFinite(createdAt) ? createdAt : Date.now(),
+            expiresAt,
+            status: attempted(a.id) ? 'unknown' : expiresAt != null && !Number.isFinite(expiresAt)
+              ? 'stale' : expiresAt <= Date.now() ? 'expired' : 'pending',
           })
           addNotification({
             id: Date.now(),
@@ -625,12 +652,7 @@ export function useWebSocket() {
           })
         }
       } else if (frame.event === 'exec.approval.resolved') {
-        // Approval was resolved (by another client or auto-expired)
-        const resolved = frame.payload
-        if (resolved?.id) {
-          const newStatus = resolved.decision === 'deny' ? 'denied' : 'approved'
-          updateExecApproval(resolved.id, { status: newStatus as any })
-        }
+        if (acceptsApprovals(ws) && handshakeCompleteRef.current) receiveResolution(approvalSource, frame.payload)
       }
     }
   }, [
@@ -647,7 +669,6 @@ export function useWebSocket() {
     isNonRetryableGatewayError,
     getGatewayErrorHelp,
     addExecApproval,
-    updateExecApproval,
   ])
 
   const normalizeWebSocketUrl = useCallback((rawUrl: string): string => {
@@ -686,9 +707,10 @@ export function useWebSocket() {
     } catch {
       urlToken = ''
     }
-    authTokenRef.current = token || urlToken || ''
-
+    const nextToken = token || urlToken || ''
     const normalizedUrl = normalizeWebSocketUrl(url)
+    if (reconnectUrl.current !== normalizedUrl || authTokenRef.current !== nextToken) approvalGatewayGeneration++
+    authTokenRef.current = nextToken
     if (reconnectUrl.current !== normalizedUrl) {
       wsPathFallbackTriedRef.current.clear()
     }
@@ -700,6 +722,9 @@ export function useWebSocket() {
 
     try {
       const ws = new WebSocket(normalizedUrl)
+      disconnectApprovals()
+      approvalSource++
+      approvalHandshakes.set(ws, { id: '', scope: useMissionControl.getState().approvalScope, confirmed: false })
       wsRef.current = ws
 
       ws.onopen = () => {
@@ -730,6 +755,7 @@ export function useWebSocket() {
       }
 
       ws.onclose = (event) => {
+        if (ws === wsRef.current) disconnectApprovals()
         log.info(`Disconnected from Gateway: ${event.code} ${event.reason}`)
         const wasHandshakeComplete = handshakeCompleteRef.current
         setConnection({ isConnected: false })
@@ -853,6 +879,7 @@ export function useWebSocket() {
     stopHeartbeat()
 
     if (wsRef.current) {
+      disconnectApprovals()
       wsRef.current.close(1000, 'Manual disconnect')
       wsRef.current = null
     }

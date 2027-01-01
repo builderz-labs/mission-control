@@ -4,9 +4,9 @@ import { useState, useMemo, useEffect, useCallback } from 'react'
 import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
 import { useMissionControl, type ExecApprovalRequest } from '@/store'
-import { useWebSocket } from '@/lib/websocket'
+import { ExecApprovalActions, useApprovalClock } from '@/components/exec-approval-actions'
 import { matchesGlobPattern } from '@/lib/exec-approval-utils'
-import { apiFetch, ApiError } from '@/lib/api-client'
+import { apiFetch } from '@/lib/api-client'
 
 type FilterTab = 'all' | 'pending' | 'resolved'
 type PanelView = 'approvals' | 'allowlist'
@@ -19,10 +19,10 @@ const RISK_BORDER: Record<ExecApprovalRequest['risk'], string> = {
 }
 
 const RISK_BADGE: Record<ExecApprovalRequest['risk'], { bg: string; text: string }> = {
-  low: { bg: 'bg-green-500/20', text: 'text-green-400' },
-  medium: { bg: 'bg-yellow-500/20', text: 'text-yellow-400' },
-  high: { bg: 'bg-orange-500/20', text: 'text-orange-400' },
-  critical: { bg: 'bg-red-500/20', text: 'text-red-400' },
+  low: { bg: 'bg-success/20', text: 'text-foreground' },
+  medium: { bg: 'bg-warning/15', text: 'text-foreground' },
+  high: { bg: 'bg-warning/30', text: 'text-foreground' },
+  critical: { bg: 'bg-destructive/20', text: 'text-foreground' },
 }
 
 function timeAgo(timestamp: number): string {
@@ -39,79 +39,25 @@ function timeAgo(timestamp: number): string {
 
 export function ExecApprovalPanel() {
   const t = useTranslations('execApproval')
-  const { execApprovals, updateExecApproval } = useMissionControl()
-  const { sendMessage } = useWebSocket()
-  const [filter, setFilter] = useState<FilterTab>('pending')
+  const execApprovals = useApprovalClock()
+  const reconnect = useMissionControl(s => s.approvalReconnectRequired)
+  const [filter, setFilter] = useState<FilterTab>('all')
   const [view, setView] = useState<PanelView>('approvals')
-  const [resolvingId, setResolvingId] = useState<string | null>(null)
-  const [actionError, setActionError] = useState<string | null>(null)
-
   const pendingCount = execApprovals.filter(a => a.status === 'pending').length
-
-  // Mark expired approvals client-side
-  const now = Date.now()
-  const displayApprovals = useMemo(() => {
-    const withExpiry = execApprovals.map(a => {
-      if (a.status === 'pending' && a.expiresAt && a.expiresAt < now) {
-        return { ...a, status: 'expired' as const }
-      }
-      return a
-    })
-
-    return withExpiry.filter(a => {
-      if (filter === 'pending') return a.status === 'pending'
-      if (filter === 'resolved') return a.status !== 'pending'
-      return true
-    })
-  }, [execApprovals, filter, now])
-
-  const handleAction = async (id: string, decision: 'allow-once' | 'allow-always' | 'deny') => {
-    if (resolvingId) return
-    setResolvingId(id)
-    setActionError(null)
-
-    const sent = sendMessage({
-      type: 'req',
-      method: 'exec.approval.resolve',
-      id: `ea-${Date.now()}`,
-      params: { id, decision },
-    })
-
-    if (!sent) {
-      const action = decision === 'deny' ? 'deny' : decision === 'allow-always' ? 'always_allow' : 'approve'
-      try {
-        const res = await apiFetch<Response>('/api/exec-approvals', {
-          method: 'POST',
-          body: JSON.stringify({ id, action }),
-          raw: true,
-        })
-        if (!res.ok) {
-          const data = await res.json().catch(() => ({}))
-          throw new Error(data.error || 'Failed to send decision')
-        }
-      } catch (error) {
-        const payload = error instanceof ApiError ? error.payload : null
-        const detail = payload && typeof payload === 'object' && 'error' in payload
-          && typeof payload.error === 'string' ? payload.error : null
-        setActionError(detail || (error instanceof Error ? error.message : 'Failed to send decision'))
-        setResolvingId(null)
-        return
-      }
-    }
-
-    const newStatus = decision === 'deny' ? 'denied' : 'approved'
-    updateExecApproval(id, { status: newStatus as ExecApprovalRequest['status'] })
-    setResolvingId(null)
-  }
+  const displayApprovals = execApprovals.filter(a => {
+    if (filter === 'pending') return a.status === 'pending'
+    if (filter === 'resolved') return !!a.receipt || a.status === 'expired'
+    return true
+  })
 
   return (
-    <div className="m-4">
+    <div className="m-4 [overflow-wrap:anywhere]">
       {/* Header */}
-      <div className="flex items-center justify-between mb-4">
-        <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center justify-between mb-4">
+        <div className="flex flex-wrap items-center gap-3">
           <h2 className="text-lg font-semibold text-foreground">{t('title')}</h2>
           {pendingCount > 0 && (
-            <span className="inline-flex items-center rounded-full bg-red-500/20 px-2.5 py-0.5 text-xs font-medium text-red-400 animate-pulse">
+            <span className="inline-flex flex-wrap items-center rounded-full bg-destructive/20 px-2.5 py-0.5 text-xs font-medium text-foreground">
               {t('pendingBadge', { count: pendingCount })}
             </span>
           )}
@@ -122,10 +68,10 @@ export function ExecApprovalPanel() {
       </div>
 
       {/* View toggle */}
-      <div className="flex gap-1 mb-4 border-b border-border">
+      <div className="flex flex-wrap gap-1 mb-4 border-b border-border">
         <button
           onClick={() => setView('approvals')}
-          className={`px-3 py-1.5 text-sm transition-colors ${
+          className={`min-h-11 max-w-full px-3 py-1.5 text-sm transition-colors ${
             view === 'approvals'
               ? 'text-foreground border-b-2 border-foreground'
               : 'text-muted-foreground hover:text-foreground'
@@ -135,7 +81,7 @@ export function ExecApprovalPanel() {
         </button>
         <button
           onClick={() => setView('allowlist')}
-          className={`px-3 py-1.5 text-sm transition-colors ${
+          className={`min-h-11 max-w-full px-3 py-1.5 text-sm transition-colors ${
             view === 'allowlist'
               ? 'text-foreground border-b-2 border-foreground'
               : 'text-muted-foreground hover:text-foreground'
@@ -145,21 +91,17 @@ export function ExecApprovalPanel() {
         </button>
       </div>
 
-      {actionError && (
-        <div role="alert" className="mb-4 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-400">
-          {actionError}
-        </div>
-      )}
-
       {view === 'approvals' ? (
         <>
+          {reconnect && <p role="alert" className="mb-3 text-sm">Account or workspace changed. Reconnect to the gateway to receive approvals.</p>}
           {/* Filter tabs */}
-          <div className="flex gap-1 mb-4">
+          <div className="flex flex-wrap gap-1 mb-4">
             {(['all', 'pending', 'resolved'] as const).map((tab) => (
               <button
                 key={tab}
+                aria-pressed={filter === tab}
                 onClick={() => setFilter(tab)}
-                className={`px-2.5 py-1 text-xs rounded capitalize transition-colors ${
+                className={`min-h-11 max-w-full px-2.5 py-1 text-xs rounded capitalize transition-colors ${
                   filter === tab
                     ? 'bg-secondary text-foreground'
                     : 'text-muted-foreground hover:text-foreground'
@@ -178,14 +120,9 @@ export function ExecApprovalPanel() {
                 : t('noApprovals')}
             </div>
           ) : (
-            <div className="space-y-3">
+            <div className="flex flex-col gap-3">
               {displayApprovals.map((approval) => (
-                <ApprovalCard
-                  key={approval.id}
-                  approval={approval}
-                  onAction={handleAction}
-                  busy={resolvingId === approval.id}
-                />
+                <ApprovalCard key={approval.id} approval={approval} />
               ))}
             </div>
           )}
@@ -463,26 +400,14 @@ function AgentAllowlistCard({
   )
 }
 
-function ApprovalCard({
-  approval,
-  onAction,
-  busy,
-}: {
-  approval: ExecApprovalRequest
-  onAction: (id: string, decision: 'allow-once' | 'allow-always' | 'deny') => Promise<void>
-  busy: boolean
-}) {
-  const t = useTranslations('execApproval')
+function ApprovalCard({ approval }: { approval: ExecApprovalRequest }) {
   const riskBorder = RISK_BORDER[approval.risk]
   const riskBadge = RISK_BADGE[approval.risk]
-  const isPending = approval.status === 'pending'
-  const isExpired = approval.status === 'expired'
-
   return (
     <div className={`rounded-lg border border-border bg-card p-4 border-l-4 ${riskBorder}`}>
       {/* Header row */}
-      <div className="flex items-center justify-between mb-2">
-        <div className="flex items-center gap-2 text-sm">
+      <div className="flex flex-wrap items-center justify-between mb-2">
+        <div className="flex flex-wrap items-center gap-2 text-sm">
           <span className="font-medium text-foreground">
             {approval.agentName || approval.sessionId}
           </span>
@@ -490,8 +415,8 @@ function ApprovalCard({
             {approval.toolName}
           </span>
         </div>
-        <div className="flex items-center gap-2">
-          <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${riskBadge.bg} ${riskBadge.text}`}>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className={`inline-flex flex-wrap items-center rounded-full px-2 py-0.5 text-xs font-medium ${riskBadge.bg} ${riskBadge.text}`}>
             {approval.risk}
           </span>
           <span className="text-xs text-muted-foreground">
@@ -502,72 +427,28 @@ function ApprovalCard({
 
       {/* Command block */}
       {approval.command && (
-        <pre className="bg-secondary rounded p-2 text-xs font-mono overflow-auto max-h-20 text-foreground mb-2 border border-border">
+        <pre className="bg-secondary rounded p-2 text-xs font-mono whitespace-pre-wrap overflow-auto max-h-20 text-foreground mb-2 border border-border">
           <code>$ {approval.command}</code>
         </pre>
       )}
 
       {/* Tool args */}
       {!approval.command && approval.toolArgs && Object.keys(approval.toolArgs).length > 0 && (
-        <pre className="bg-secondary rounded p-2 text-xs font-mono overflow-auto max-h-32 text-foreground mb-2">
+        <pre className="bg-secondary rounded p-2 text-xs font-mono whitespace-pre-wrap overflow-auto max-h-32 text-foreground mb-2">
           {JSON.stringify(approval.toolArgs, null, 2)}
         </pre>
       )}
 
       {/* Metadata */}
       {(approval.cwd || approval.host || approval.resolvedPath) && (
-        <div className="text-xs text-muted-foreground mb-2 space-y-0.5">
+        <div className="text-xs text-muted-foreground mb-2 flex flex-col gap-0.5">
           {approval.host && <div>Host: <span className="font-mono text-foreground">{approval.host}</span></div>}
           {approval.cwd && <div>CWD: <span className="font-mono text-foreground">{approval.cwd}</span></div>}
           {approval.resolvedPath && <div>Resolved: <span className="font-mono text-foreground">{approval.resolvedPath}</span></div>}
         </div>
       )}
 
-      {/* Action row */}
-      <div className="flex items-center gap-2 mt-3">
-        {isPending ? (
-          <>
-            <Button
-              size="sm"
-              className="bg-green-600 hover:bg-green-700 text-white"
-              disabled={busy}
-              onClick={() => onAction(approval.id, 'allow-once')}
-            >
-              {t('allowOnce')}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onClick={() => onAction(approval.id, 'allow-always')}
-            >
-              {t('alwaysAllow')}
-            </Button>
-            <Button
-              size="sm"
-              className="bg-red-600 hover:bg-red-700 text-white"
-              disabled={busy}
-              onClick={() => onAction(approval.id, 'deny')}
-            >
-              {t('deny')}
-            </Button>
-          </>
-        ) : isExpired ? (
-          <span className="inline-flex items-center rounded-full bg-secondary px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
-            {t('statusExpired')}
-          </span>
-        ) : (
-          <span
-            className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ${
-              approval.status === 'approved'
-                ? 'bg-green-500/20 text-green-400'
-                : 'bg-red-500/20 text-red-400'
-            }`}
-          >
-            {approval.status === 'approved' ? t('statusApproved') : t('statusDenied')}
-          </span>
-        )}
-      </div>
+      <ExecApprovalActions approval={approval} />
     </div>
   )
 }
